@@ -2365,6 +2365,43 @@ mod water_fallback_tests {
     }
 
     #[test]
+    fn slod_batches_wait_for_both_halves_of_a_group() {
+        const S_BARRIER: u32 = 0xbf8a_0000;
+        const SLOD_PROGRAMS: [(usize, u64, usize, usize); 6] = [
+            (21376, 0x0d55_91d8_3a5a_8bcb, 0x4ee8, 0x4f30),
+            (11136, 0x0454_e1ad_b35e_9aac, 0x26c8, 0x2710),
+            (8832, 0x3038_4946_b5c4_c819, 0x1e74, 0x1eb0),
+            (8832, 0x9b23_a084_7bc3_2624, 0x1e74, 0x1eb0),
+            (19584, 0x3f88_2082_9385_7e16, 0x4808, 0x4850),
+            (19584, 0xf37f_3f88_02d6_64ce, 0x4800, 0x4848),
+        ];
+        for (len, fnv, first_lane_leaves_at, count_read_at) in SLOD_PROGRAMS {
+            let rules: Vec<&Code> = CODE.iter().filter(|r| r.len == len && r.fnv == fnv).collect();
+            let [leave, read] = rules[..] else {
+                panic!("{fnv:#018x}: {} rules", rules.len());
+            };
+            assert_eq!((leave.from, read.from), (first_lane_leaves_at, count_read_at), "{fnv:#018x}");
+
+            let [barrier, saveexec, branch, ..] = leave.words else {
+                panic!("{fnv:#018x}: {} words", leave.words.len());
+            };
+            assert_eq!(*barrier, S_BARRIER, "{fnv:#018x}");
+            assert_eq!(saveexec & 0xff80_ff00, 0xbe80_2400, "{fnv:#018x}: s_and_saveexec_b64");
+            assert_eq!(branch >> 16, 0xbf88, "{fnv:#018x}: s_cbranch_execz");
+            assert_eq!(read.words, [S_BARRIER], "{fnv:#018x}");
+
+            let stretch_is_filled = leave.to == leave.from + 4 * leave.words.len();
+            assert!(stretch_is_filled && leave.to <= read.from, "{fnv:#018x}");
+            assert_eq!(read.to, read.from + 4, "{fnv:#018x}");
+
+            let other_lanes_land_at = leave.from + 12 + 4 * (branch & 0xffff) as usize;
+            assert!((leave.to..=read.from).contains(&other_lanes_land_at), "{fnv:#018x}: {other_lanes_land_at:#x}");
+
+            assert!(!leave.every_host && !read.every_host, "{fnv:#018x}");
+        }
+    }
+
+    #[test]
     fn trace_shadow_rays_full_res_has_unshifted_offsets() {
         const FULL_RES_FNV: u64 = 0x40c3_10aa_bce1_82f4;
         let rules: Vec<&Code> = CODE
