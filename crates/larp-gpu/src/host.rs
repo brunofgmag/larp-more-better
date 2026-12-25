@@ -23062,7 +23062,9 @@ fn driving_snapshot() -> String {
     let bink = larp_core::flight::bink_snapshot();
     let [gap_33ms, pre_20ms, max_gap_us, max_pre_us, flight_dumps] = larp_core::flight::driving_counts();
     let [sl_on, sl_off, sl_tag_drops, sl_grace_held, sl_set_max_us] = crate::slfg::driving_counts();
-    let fields: [(&str, String); 48] = [
+    let [masked_hidden, masked_whole_for_now, masked_whole_for_good] =
+        crate::draw::DRAWS_WITHOUT_THEIR_QUAD_VARIANT.since_the_start();
+    let fields: [(&str, String); 51] = [
         ("heap_buffers_placed", placed.to_string()),
         ("heap_buffers_given_back", given_back.to_string()),
         ("heap_pieces_lost", lost.to_string()),
@@ -23111,6 +23113,9 @@ fn driving_snapshot() -> String {
         ("sl_tag_drops", sl_tag_drops.to_string()),
         ("sl_grace_held", sl_grace_held.to_string()),
         ("sl_set_options_max_us", sl_set_max_us.to_string()),
+        ("masked_draws_hidden_while_their_variant_is_made", masked_hidden.to_string()),
+        ("masked_draws_whole_while_their_variant_is_made", masked_whole_for_now.to_string()),
+        ("masked_draws_whole_without_a_variant", masked_whole_for_good.to_string()),
     ];
     telemetry_json(&fields)
 }

@@ -749,6 +749,34 @@ pub(crate) fn log_ready_stats() {
     tracing::info!("pipeline_names: intern_calls={calls} intern_unique={unique} intern_on_draw_threads={while_drawing}");
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum QuadVariant {
+    AskedForAndNotMadeYet,
+    Ready,
+    CannotBeMadeOrNeverAskedFor,
+}
+
+pub(crate) fn quad_variant(this: crate::object::This) -> QuadVariant {
+    if this.is_null() {
+        return QuadVariant::CannotBeMadeOrNeverAskedFor;
+    }
+    super::pipeline(this)
+        .quad
+        .get()
+        .map_or(QuadVariant::CannotBeMadeOrNeverAskedFor, |p| p.quad_variant())
+}
+
+impl Pending {
+    fn quad_variant(&self) -> QuadVariant {
+        match self.made.get() {
+            Some(Some(_)) => QuadVariant::Ready,
+            Some(None) => QuadVariant::CannotBeMadeOrNeverAskedFor,
+            None if self.asked.load(Ordering::Relaxed) == u64::MAX => QuadVariant::CannotBeMadeOrNeverAskedFor,
+            None => QuadVariant::AskedForAndNotMadeYet,
+        }
+    }
+}
+
 /// The host pipeline if it is made (or is made within the frame's budget);
 /// queues it on first use.
 #[inline]
@@ -876,9 +904,10 @@ fn budgeted_wait(
 /// being made, `LARP_QUAD_VARIANT_WAIT=1` (the earlier behaviour). By
 /// default it does not: a variant not made yet is made on the thread that
 /// waits for it, the title's, a graphics compile of up to 2.7 s in one run
-/// at sea with the whole frame held. Drawn with its base pipeline meanwhile,
-/// the draw covers the pixels the mask would leave out, for the frames until
-/// the workers have made the variant.
+/// at sea with the whole frame held. For the frames until the workers have
+/// made the variant, a draw whose mask enables two pixels of four or more has
+/// its base pipeline, which covers the pixels the mask would leave out, and
+/// one whose mask enables fewer is hidden (`draw::hidden_while_pending`).
 fn quad_variant_waits() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -6467,5 +6496,23 @@ mod leave_out_tests {
         assert!(panicked.is_done(), "panicking worker must mark pipeline done so waiters wake");
         assert!(matches!(panicked.made.get(), Some(None)), "failed pipeline must record None");
         assert_eq!(panicked.maker.load(Ordering::Acquire), 0, "maker id must clear on panic");
+    }
+
+    #[test]
+    fn a_quad_variant_is_pending_only_between_its_first_ask_and_its_answer() {
+        use super::{Ordering, Pending, QuadVariant, make_caught, quad_variant};
+        let base = std::sync::Arc::new(Pending::new(Vec::new(), None));
+        let refused = Pending::quad_of(&base);
+        assert_eq!(refused.quad_variant(), QuadVariant::CannotBeMadeOrNeverAskedFor);
+        refused.asked.store(1951, Ordering::Relaxed);
+        assert_eq!(refused.quad_variant(), QuadVariant::AskedForAndNotMadeYet);
+        refused.finish_with(None);
+        assert_eq!(refused.quad_variant(), QuadVariant::CannotBeMadeOrNeverAskedFor);
+
+        let panicked = Pending::quad_of(&base);
+        panicked.asked.store(1951, Ordering::Relaxed);
+        make_caught(&panicked, || panic!("simulated compile worker panic"));
+        assert_eq!(panicked.quad_variant(), QuadVariant::CannotBeMadeOrNeverAskedFor);
+        assert_eq!(quad_variant(std::ptr::null_mut()), QuadVariant::CannotBeMadeOrNeverAskedFor);
     }
 }
