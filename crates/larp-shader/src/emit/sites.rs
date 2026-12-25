@@ -2254,8 +2254,8 @@ pub(crate) fn own_lane_read(ordinal: u32, offset: usize) -> bool {
 /// instance: which one is the lanes' order either way, as in the 64-bit form, whose bodies
 /// take any lanes together (6d7fe7745ab9c6d8's). So it is allowed only where it picks a
 /// descriptor: the read's value is read by nothing but scalar loads, as their offset (a table
-/// entry, `s_load_dwordx4 s[16:19], s[10:11], s16` at 0x1aa0). (Nor can the read be the lanes'
-/// own, [`own_lane_check`]: a scalar load's address is one for the wave.)
+/// entry, `s_load_dwordx4 s[16:19], s[10:11], s16` at 0x1aa0). The entry may make such a read
+/// each lane's own instead ([`own_lane_check`]), as the reflections' V-buffer programs do.
 fn first_lane_check(site: &Site, body: &Body, p: &Program, w: &[bool], range: &Range, own: &[usize]) -> Result<(), String> {
     // (where each value is made: an instruction or a phi)
     let mut def: HashMap<Value, (usize, Option<usize>)> = HashMap::default();
@@ -5759,7 +5759,7 @@ mod tests {
 
     /// The lanes' own reads an entry lists lie in its sites' candidate bodies; the loops it
     /// takes pass by pass lie after its walks. Only the shadow programs at a quarter and an
-    /// eighth list any.
+    /// eighth and the reflections' V-buffer programs list any.
     #[test]
     fn own_lanes_lie_in_bodies() {
         for e in table() {
@@ -5771,7 +5771,17 @@ mod tests {
             }
         }
         let listing: Vec<u64> = table().iter().filter(|e| !e.own_lanes.is_empty() || !e.unrolled.is_empty()).map(|e| e.hash).collect();
-        assert_eq!(listing, [0x0e64_f14f_ae06_0d04, 0x96cc_b14e_f981_fd85, 0xcaf9_6a32_2914_5fa6]);
+        const SHADOWS: [u64; 3] = [0x0e64_f14f_ae06_0d04, 0x96cc_b14e_f981_fd85, 0xcaf9_6a32_2914_5fa6];
+        const REFLECTIONS_V_BUFFER: [u64; 6] = [
+            0x08e5_0a38_1bf0_a55d,
+            0x0fa0_a1fc_b90a_8d21,
+            0x381e_f164_94cc_782d,
+            0x41d9_4341_5588_0e8a,
+            0x6d7f_e774_5ab9_c6d8,
+            0x8e5d_070d_8d47_93ea,
+        ];
+        let wanted: HashSet<u64> = SHADOWS.into_iter().chain(REFLECTIONS_V_BUFFER).collect();
+        assert_eq!(listing.iter().copied().collect::<HashSet<u64>>(), wanted);
     }
 
     /// A first lane's read the entry makes the lane's own: a vector instruction's operand in the

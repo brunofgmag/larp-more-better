@@ -6,13 +6,13 @@
 // 0x684 to 0x1f1c), with the mask s12, the readfirstlane at 0x46c of the choice at 0x430 (0xc5
 // when s6 is 2, else 0xd5); then, on the lanes of 0x5604, a query of the view at table +0xe0
 // (site 2). Sites 0 and 1 cull back faces and run the same alpha-test bodies as 0fa0's (the
-// non-opaque candidates of the cmpx at 0x12d0 and 0x2b68), with the same first-lane buffer
-// loads, and the same reads after X. The third walk culls nothing, takes every triangle as not
-// opaque, keeps the nearest front face's t, and a back face commits.
+// non-opaque candidates of the cmpx at 0x12d0 and 0x2b68), with the same buffer loads at each
+// lane's own record, and the same reads after X. The third walk culls nothing, takes every
+// triangle as not opaque, keeps the nearest front face's t, and a back face commits.
 Entry {
     hash: 0x08e5_0a38_1bf0_a55d,
     unread: &[],
-    own_lanes: &[],
+    own_lanes: &[0x19c0, 0x19f8, 0x2fb8],
     unrolled: &[],
     sites: &[
         // s6 2: view at table +0x80 (s[24:27], loaded at 0x600); the root pointer loaded at

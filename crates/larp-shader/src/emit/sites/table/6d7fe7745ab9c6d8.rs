@@ -22,8 +22,8 @@
 // has a candidate at once: so does the query's loop, with no pass by instance
 // (`Range::waterfall`); the body's readfirstlane loops each serve their lanes in turn
 // (the resource tracking's waterfall proof), and its one bare readfirstlane (0x1768 in
-// the first: the record's +16, a table offset) reads the first of those lanes, as on the
-// console. The registers only the body writes, the nearest t of its records and their
+// the first: the record's +16, a table offset) is each lane's own. The registers
+// only the body writes, the nearest t of its records and their
 // ID, are as on the console: that t is 0 at E, and the body's compare with it never takes
 // a record. After each walk the code reads the committed hit's instance contribution,
 // geometry, primitive, instance index, the triangle's corners (from the node's order byte
@@ -42,7 +42,7 @@
 Entry {
     hash: 0x6d7f_e774_5ab9_c6d8,
     unread: &[],
-    own_lanes: &[],
+    own_lanes: &[0x1768, 0x3228, 0x4288, 0x5b30, 0x6e78, 0x8438],
     unrolled: &[],
     sites: &[
         // First structure, near: view at table +0x20 (s[24:27], loaded at 0x5fc); the root
