@@ -28,7 +28,7 @@ pub(crate) enum Reason {
 }
 
 impl Reason {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::BeingMade => "being_made",
             Self::PipelineUnavailable => "pipeline_unavailable",
@@ -97,6 +97,14 @@ impl Counts {
 
 static COUNTS: Mutex<Option<Counts>> = Mutex::new(None);
 
+thread_local! {
+    static LAST_ON_THIS_THREAD: std::cell::Cell<Option<Reason>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn take_last_on_this_thread() -> Option<Reason> {
+    LAST_ON_THIS_THREAD.take()
+}
+
 /// Only called after an indirect operation has been dropped.
 #[cold]
 pub(crate) fn note(
@@ -104,6 +112,7 @@ pub(crate) fn note(
     reason: Reason,
     identify: impl FnOnce() -> (Option<u128>, Option<u64>),
 ) {
+    LAST_ON_THIS_THREAD.set(Some(reason));
     if !tracing::enabled!(target: LOG_TARGET, tracing::Level::DEBUG) {
         return;
     }
@@ -181,6 +190,16 @@ mod tests {
             kind: Some(2),
             reason,
         }
+    }
+
+    #[test]
+    fn the_last_reason_is_told_once_and_only_on_the_thread_that_noted_it() {
+        assert_eq!(take_last_on_this_thread(), None);
+        note(Some(2), Reason::ClampFailed, || (None, None));
+        note(Some(2), Reason::BindFailed, || (None, None));
+        assert_eq!(std::thread::spawn(take_last_on_this_thread).join().unwrap(), None);
+        assert_eq!(take_last_on_this_thread(), Some(Reason::BindFailed));
+        assert_eq!(take_last_on_this_thread(), None);
     }
 
     #[test]

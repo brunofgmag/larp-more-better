@@ -5141,10 +5141,12 @@ extern "system" fn execute_indirect(
         ));
     }
     INDIRECT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    static SEEN: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+    INDIRECT_TOTAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    static SEEN: std::sync::Mutex<Vec<(usize, Option<Reason>)>> = std::sync::Mutex::new(Vec::new());
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    if !seen.contains(&(signature as usize)) {
-        seen.push(signature as usize);
+    let drop = (signature as usize, indirect_drops::take_last_on_this_thread());
+    if !seen.contains(&drop) {
+        seen.push(drop);
         tracing::warn!(
             stride,
             ?args,
@@ -5153,7 +5155,8 @@ extern "system" fn execute_indirect(
             width = ?argument_buffer.map(|(_, width)| width),
             address = ?address.map(|(_, a)| format!("{a:#x}")),
             counted = !count.is_null(),
-            "indirect execution: dropped (said once per signature)"
+            reason = drop.1.map_or("unknown", Reason::as_str),
+            "indirect execution: dropped (said once per signature and reason)"
         );
     }
 }
@@ -5180,6 +5183,12 @@ pub(crate) fn take_indirect() -> u64 {
     INDIRECT.swap(0, std::sync::atomic::Ordering::Relaxed)
 }
 static INDIRECT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn indirect_lost_total() -> u64 {
+    INDIRECT_TOTAL.load(std::sync::atomic::Ordering::Relaxed)
+}
+static INDIRECT_TOTAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn count_dispatch() {
     if cfg!(feature = "diagnostics") { DISPATCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
 }
