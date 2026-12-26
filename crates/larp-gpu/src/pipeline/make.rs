@@ -1041,6 +1041,12 @@ pub(crate) fn blocked_us() -> u64 {
     BLOCKED_US.load(Ordering::Relaxed)
 }
 
+fn blocked(waited: Duration) {
+    let us = waited.as_micros() as u64;
+    BLOCKED_US.fetch_add(us, Ordering::Relaxed);
+    larp_core::flight::slow::spent(larp_core::flight::slow::On::Pipelines, us);
+}
+
 /// Waits for `p` until it is made: on this thread if no worker has taken
 /// it, else until the worker is done. The watchdog is fed meanwhile
 /// ([`feeder`]).
@@ -1103,7 +1109,7 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         }
     }
     let waited = started.elapsed();
-    BLOCKED_US.fetch_add(waited.as_micros() as u64, Ordering::Relaxed);
+    blocked(waited);
     if long_in_play(waited, holding_input()) {
         // Said for the first 16 and then at each power of two: which pipeline
         // a frame of the world stood for, and whether this thread made it.
@@ -1446,7 +1452,7 @@ fn wait_lasting(p: &Arc<Pending>, frame: u64) {
         until_made(p, left);
     }
     let whole = started.elapsed();
-    BLOCKED_US.fetch_add(whole.as_micros() as u64, Ordering::Relaxed);
+    blocked(whole);
     let waited = whole.min(left);
     {
         let mut spent = SPENT.lock().unwrap_or_else(|e| e.into_inner());
@@ -2229,7 +2235,7 @@ fn run_with_frame_budget(
     let started = Instant::now();
     f(left);
     let whole = started.elapsed();
-    BLOCKED_US.fetch_add(whole.as_micros() as u64, Ordering::Relaxed);
+    blocked(whole);
     let waited = whole.min(left);
     {
         let mut spent = spent_lock.lock().unwrap_or_else(|e| e.into_inner());

@@ -42,6 +42,7 @@ mod capabilities;
 mod pix;
 mod made;
 mod heaps;
+mod driver_threads;
 mod drivercache;
 mod ownedslab;
 mod ramtrim;

@@ -28,6 +28,7 @@ The BUILD.txt file is a text file that is included in Windows archived files tha
 - vodka 0.9.1, commit `da0e088c` by skuzadev, adapted there from recompdev/tequila `e3a51c1` and `e39ba54` (GPL-3.0): an object fading in stays hidden until the pipeline that draws part of its pixels is made (`hidden_while_pending` in `crates/larp-gpu/src/draw.rs`).
 - [Darner](https://git.gtahub.st/TrustNo1/Darner), commit `b11a3e68` by NotGomenesai (GPL-3.0-or-later): a written typed buffer view ends with its last element, so a clear no longer runs into the buffer behind it (`crates/larp-gpu/src/descriptor/host.rs`). LarpSandwich Native (MishuMocha, GPL-3.0-or-later) named the program that does it and what one sees.
 - vodka 0.9.1, commit `8cfadee4` by 0xcreate0 (GPL-3.0): the hook on the title's getter of `visualsettings.dat` values, used here for the fade length of the far trees alone (`apps/larp/src/tree_crossfade.rs`).
+- [Darner](https://git.gtahub.st/TrustNo1/Darner), commit `e36b69f4` by trustno1-coder, on Hustler by CoinTosser (GPL-3.0-or-later), read in LarpSandwich Native (MishuMocha, GPL-3.0-or-later): every long frame says in one line what held it up (`crates/larp-core/src/flight/slow.rs`), with the time the driver's own threads worked (`crates/larp-gpu/src/driver_threads.rs`).
 
 ## Reproducing a release from source
 

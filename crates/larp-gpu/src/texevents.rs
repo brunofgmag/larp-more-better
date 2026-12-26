@@ -5611,18 +5611,17 @@ pub(crate) fn take() -> Option<Drained> {
             mips::frame();
         }
     }
-    struct DrainTimer(Option<std::time::Instant>);
+    struct DrainTimer(std::time::Instant);
     impl Drop for DrainTimer {
         fn drop(&mut self) {
-            if let Some(began) = self.0 {
-                let elapsed_us = began.elapsed().as_micros() as u64;
-                larp_core::flight::add_tex_drain_us(elapsed_us);
-                #[cfg(feature = "diagnostics")]
-                add(DRAIN_US, elapsed_us);
-            }
+            let elapsed_us = self.0.elapsed().as_micros() as u64;
+            larp_core::flight::add_tex_drain_us(elapsed_us);
+            larp_core::flight::slow::spent(larp_core::flight::slow::On::Textures, elapsed_us);
+            #[cfg(feature = "diagnostics")]
+            add(DRAIN_US, elapsed_us);
         }
     }
-    let _drain_timer = DrainTimer((cfg!(feature = "diagnostics") || larp_core::flight::enabled()).then(std::time::Instant::now));
+    let _drain_timer = DrainTimer(std::time::Instant::now());
     // Every upload that waits has its bytes before it leaves the queue,
     // where a release of its memory still finds it: the drain reads those
     // the texture thread has not reached, and waits for the one it is in.

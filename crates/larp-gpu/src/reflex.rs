@@ -1661,6 +1661,7 @@ fn begin_tick(api: Option<&Api>) {
         None => sleep_before_tick(api, frame).inspect(|&us| slept(us)).unwrap_or(0),
     };
     LAST_TICK_SLEEP_US.store(slept_us, Relaxed);
+    larp_core::flight::slow::spent(larp_core::flight::slow::On::Reflex, slept_us);
     record_sleep_sample(slept_us);
     larp_core::phase::tick_begin(slept_us);
     TICK_TID.store(current_tid(), Relaxed);

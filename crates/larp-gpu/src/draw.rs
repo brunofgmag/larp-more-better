@@ -3844,6 +3844,11 @@ pub(crate) fn drawn() -> u64 {
     DRAWN.0.load(Ordering::Relaxed)
 }
 
+#[cfg(test)]
+pub(crate) fn count_drawn(draws: u64) {
+    DRAWN.0.fetch_add(draws, Ordering::Relaxed);
+}
+
 /// The draws traced since the last present (diagnostics builds, with
 /// debug logging for this module): logged when the frame comes out black.
 #[cfg(feature = "diagnostics")]

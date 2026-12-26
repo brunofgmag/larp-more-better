@@ -10934,6 +10934,7 @@ fn relay_wait_counted(why: usize, submit_lock: bool, done: impl Fn(&Line) -> boo
     LATE_WAITED[why.min(10)].fetch_add(us, Ordering::Relaxed);
     SUBMISSION_US[1].fetch_add(us, Ordering::Relaxed);
     TOTAL_SUBMISSION_GPU_WAIT_US.fetch_add(us, Ordering::Relaxed);
+    larp_core::flight::slow::spent(larp_core::flight::slow::On::Card, us);
 }
 
 /// What the thread that lands flights fetches card copies' pieces with
@@ -16948,6 +16949,7 @@ impl Host {
         SUBMISSION_US[0].fetch_add((prepared - started).as_micros() as u64, Ordering::Relaxed);
         SUBMISSION_US[1].fetch_add(gpu_us, Ordering::Relaxed);
         TOTAL_SUBMISSION_GPU_WAIT_US.fetch_add(gpu_us, Ordering::Relaxed);
+        larp_core::flight::slow::spent(larp_core::flight::slow::On::Card, gpu_us);
         #[cfg(feature = "diagnostics")]
         crate::copystat::card_waited(gpu.as_micros() as u64, || {
             let pipelines: std::collections::BTreeSet<String> = runs
@@ -23732,6 +23734,7 @@ struct Meter {
     /// The caption the window had, once read.
     caption: Option<Vec<u16>>,
     plots: Plots,
+    slow: larp_core::flight::slow::Slow,
 }
 
 impl Meter {
@@ -23747,6 +23750,7 @@ impl Meter {
             intervals: Vec::new(),
             caption: None,
             plots: Plots::new(),
+            slow: larp_core::flight::slow::Slow::default(),
         }
     }
 
@@ -23799,7 +23803,8 @@ impl Meter {
         static PREV_PSO_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         static PREV_RT_COMPACT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let frame_draws = total_drawn.saturating_sub(PREV_DRAWN.swap(total_drawn, Ordering::Relaxed));
-        if frame_draws >= 500 && !WORLD_ENTERED.load(Ordering::Relaxed) {
+        let in_world = frame_draws >= 500;
+        if in_world && !WORLD_ENTERED.load(Ordering::Relaxed) {
             WORLD_ENTERED.store(true, Ordering::Release);
         }
         bench_frame_v4::publish_frame(total_drawn, frame_draws, interval_us);
@@ -23821,6 +23826,13 @@ impl Meter {
             0
         };
         larp_core::flight::on_present_end(now, frame_draws, pso_delta, rt_delta, fg_state);
+        if interval_us > 0 {
+            crate::driver_threads::watch();
+            let frame = larp_core::flight::slow::Frame::over(interval_us);
+            if let Some(line) = self.slow.frame(larp_core::flight::present_count(), frame, in_world) {
+                tracing::info!("{line}; {}", crate::driver_threads::lately());
+            }
+        }
         {
             static PREV_SUB_GPU_WAIT_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             static PREV_CARD_IDLE_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -25623,6 +25635,40 @@ mod meter_tests {
         }
         let tail = " indirect executions; the card about 75% busy";
         assert!(counted.ends_with(tail), "{counted}");
+    }
+
+    #[test]
+    fn a_long_frame_of_the_world_is_said_with_what_held_it_up() {
+        use larp_core::flight::{note_present_call, slow};
+        let _serial = serial();
+        let world = WORLD_ENTERED.load(Ordering::Relaxed);
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        tracing::subscriber::with_default(Lines(lines.clone(), tracing::Level::INFO), || {
+            let hwnd = window();
+            let mut meter = Meter::new();
+            for (draws, card_us) in [(0, 30_000), (500, 40_000)] {
+                for _ in 0..32 {
+                    std::thread::sleep(Duration::from_millis(1));
+                    meter.frame(hwnd);
+                }
+                std::thread::sleep(Duration::from_millis(60));
+                slow::spent(slow::On::Card, card_us);
+                note_present_call();
+                std::thread::sleep(Duration::from_millis(3));
+                crate::draw::count_drawn(draws);
+                meter.frame(hwnd);
+            }
+        });
+        WORLD_ENTERED.store(world, Ordering::Relaxed);
+        let lines = lines.lock().unwrap();
+        assert_eq!(lines.iter().filter(|l| l.starts_with("long frame ")).count(), 1, "{lines:#?}");
+        let long = line(&lines, "long frame ");
+        let missing: Vec<&str> =
+            [" waiting for the card 40.0 ms (", " handing the picture over ", " unexplained ", "; the driver's own threads "]
+                .into_iter()
+                .filter(|part| !long.contains(part))
+                .collect();
+        assert!(missing.is_empty(), "{missing:?} in {long:?}");
     }
 
     #[test]

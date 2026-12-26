@@ -3424,6 +3424,7 @@ fn host_texture(
     if desc.dimension == BUFFER {
         return None;
     }
+    let _making = larp_core::flight::slow::Timer::start(larp_core::flight::slow::On::MakingTextures);
     let host = crate::host::host()?;
     let typeless = host_desc(desc, |_, _| false);
     let mut d = if title.is_some() { host_desc(desc, crate::formatviews::keeps_concrete) } else { typeless };

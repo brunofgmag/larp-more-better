@@ -17,6 +17,8 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
 use std::thread::Thread;
 
+pub mod slow;
+
 /// Fixed ring buffer depth (power of two).
 pub const RING_LEN: usize = 64;
 const RING_MASK: usize = RING_LEN - 1;
@@ -905,6 +907,9 @@ pub fn on_present_end(now: u64, draws: u64, pso_wait_us: u64, rt_compact_count: 
     let last_submit_end = ACTIVE.last_submit_end.swap(0, Ordering::Relaxed);
     let present_call = take_before_now(&ACTIVE.present_call);
     LAST_CPU_US.store(cpu_us(prev_present_end, present_call, freq), Ordering::Relaxed);
+    if present_call != 0 {
+        slow::spent(slow::On::Screen, qpc_to_us(now - present_call, freq));
+    }
     let bink_us = ACTIVE.bink_us.swap(0, Ordering::Relaxed);
     let tex_drain_us = ACTIVE.tex_drain_us.swap(0, Ordering::Relaxed);
     let submits = ACTIVE.submits.swap(0, Ordering::Relaxed);
