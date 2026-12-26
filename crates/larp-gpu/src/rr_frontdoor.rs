@@ -2066,8 +2066,20 @@ pub(crate) fn compile_live_pass(device: &ID3D12Device, source: &str, entry: wind
 
 static PIPELINES: OnceLock<[Result<Pass, String>; 2]> = OnceLock::new();
 
+#[cfg(feature = "test-hooks")]
+static OPAQUE_CUT_FOR_TEST: AtomicBool = AtomicBool::new(false);
+
+#[cfg(feature = "test-hooks")]
+pub fn run_opaque_cut_for_test() {
+    OPAQUE_CUT_FOR_TEST.store(true, Relaxed);
+}
+
 /// Whether the installed opaque producer can take over from the title's denoiser.
 pub fn opaque_cut_active() -> bool {
+    #[cfg(feature = "test-hooks")]
+    if OPAQUE_CUT_FOR_TEST.load(Relaxed) {
+        return true;
+    }
     GEOMETRY.get().is_some()
         && crate::dlss::rr_denoising()
         && crate::rrhit::reflection_cut_runs()
