@@ -42,6 +42,8 @@ const GRID_SHIFT_READS: [(usize, &[u8]); 5] = [
     (0x01EE_AA5D, &[0x40, 0x8A, 0x78, 0x28]),
 ];
 const OPAQUE_CULL_REMAP: usize = 0x80;
+const PANE_CULL_REMAPS: [usize; PANES] = [0x90, 0xA0];
+const RATE_ROWS: [usize; 4] = [HALF_RATE_ROWS[0], HALF_RATE_ROWS[1], HALF_RATE_ROWS[2], Q3];
 const NEVER_CULL: [f32; 2] = [-1.0, -0.5];
 const TILE_BUF_A: usize = 0x0876_E640;
 const TILE_VIEW_A: usize = 0x0876_E660;
@@ -349,6 +351,7 @@ pub const PANES: usize = larp_gpu::rrdecode::frontdoor::PANES;
 struct StockPanes {
     base: usize,
     shifts: [[u8; HALF_RATE_ROWS.len()]; PANES],
+    culls: [[[f32; 2]; RATE_ROWS.len()]; PANES],
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -462,6 +465,7 @@ unsafe fn stock_panes(base: usize) -> Option<StockPanes> {
     (code && rows).then(|| StockPanes {
         base,
         shifts: PANE_GRID_SHIFTS.map(|shift| HALF_RATE_ROWS.map(|row| unsafe { read(base, row + shift) })),
+        culls: PANE_CULL_REMAPS.map(|remap| RATE_ROWS.map(|row| unsafe { read(base, row + remap) })),
     })
 }
 
@@ -488,6 +492,9 @@ unsafe fn take_pane_rates(base: usize) {
         let full = pane_wants_full_rate(pane);
         for (row, stock) in HALF_RATE_ROWS.into_iter().zip(stock.shifts[pane]) {
             unsafe { write(base, row + shift, if full { 0 } else { stock }) };
+        }
+        for (row, stock) in RATE_ROWS.into_iter().zip(stock.culls[pane]) {
+            unsafe { write(base, row + PANE_CULL_REMAPS[pane], if full { NEVER_CULL } else { stock }) };
         }
         if PANES_FULL_RATE[pane].swap(full, AcqRel) != full {
             tracing::info!(pane = ["glass", "water"][pane], full, "RT Ultra: pane reflection rate taken");
