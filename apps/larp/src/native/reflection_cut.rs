@@ -856,8 +856,12 @@ unsafe fn resolve_opaque(ctx: usize, layer: &Layer) -> Result<(), Outcome> {
         if writes.contains(&0) {
             return Err(Outcome::MissingOutput);
         }
+        let light = [layer.spatial, global(0x9188b50)].map(|target| srv(target).unwrap_or(0));
         let stencil = SceneStencil::get(size)?;
         stencil.read(ctx);
+        for view in light.into_iter().filter(|&view| view != 0) {
+            transition(ctx, view, 0x103);
+        }
         // 0x3595e10 already queued the ray inputs and spatial UAV.
         transition(ctx, exp_srv, 0x103);
         transition(ctx, previous, 0x103);
@@ -870,6 +874,7 @@ unsafe fn resolve_opaque(ctx: usize, layer: &Layer) -> Result<(), Outcome> {
                 grid,
                 reads,
                 writes,
+                light: light.map(|view| if view == 0 { 0 } else { resource(view) }),
             },
         );
         context_call(0x575f0, ctx);
