@@ -824,7 +824,7 @@ unsafe extern "C" fn on_sr_frame_update(_regs: *mut larp_loader::callhook::Regs)
             && unsafe { read::<u8>(base, SR_ACTIVE) == 1 && read::<u8>(base, SR_DENOISER_ACTIVE) == 1 };
         unsafe {
             sync_upscale(base);
-            STOCK_GLOBALS.sync_lobe_bias(base, cut);
+            STOCK_GLOBALS.sync_lobe_bias(base, cut && !larp_gpu::rrdecode::frontdoor::mixes_reserve());
         }
     }
 }
