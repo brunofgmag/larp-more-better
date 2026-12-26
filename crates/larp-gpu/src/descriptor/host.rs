@@ -5027,7 +5027,7 @@ fn buffer_format_support(format: DXGI_FORMAT) -> D3D12_FORMAT_SUPPORT1 {
     })
 }
 
-/// Bytes a typed buffer view reaches past the last element the title gave
+/// Bytes a read typed buffer view reaches past the last element the title gave
 /// it, within its host copy ([`elements_inside`] still bounds it there; owned
 /// copies are whole 64 KiB; larp #5522 — fixes stale fog/cloud tiles in open sky).
 const VIEW_SLACK: u64 = 4096;
@@ -5762,8 +5762,7 @@ fn uav_host_bytes(words: &[u32; 10], offset: u64, width: u64, shift: u32) -> u32
         return 0;
     }
     let first = buffer.FirstElement.saturating_add(offset / element);
-    let with_s = with_slack(buffer.NumElements, element);
-    let clamped = elements_inside(first, with_s, element, width);
+    let clamped = elements_inside(first, buffer.NumElements, element, width);
     u32::try_from(u64::from(clamped) * element).unwrap_or(u32::MAX)
 }
 
@@ -5851,9 +5850,6 @@ fn buffer_uav_over(
     buffer.CounterOffsetInBytes = 0;
     let width = shadow.host_shape().0;
     let unit = if window.is_some() { 4 } else { element };
-    if window.is_none() {
-        buffer.NumElements = with_slack(buffer.NumElements, unit);
-    }
     buffer.NumElements = elements_inside(buffer.FirstElement, buffer.NumElements, unit, width);
     let (first, count, stride) = (buffer.FirstElement, buffer.NumElements, buffer.StructureByteStride);
     let raw = buffer.Flags.0 & D3D12_BUFFER_UAV_FLAG_RAW.0 != 0;
@@ -7574,6 +7570,15 @@ mod tests {
 
     fn cpu(ptr: usize) -> D3D12_CPU_DESCRIPTOR_HANDLE {
         D3D12_CPU_DESCRIPTOR_HANDLE { ptr }
+    }
+
+    #[test]
+    fn a_written_typed_view_ends_with_its_last_element_and_a_read_one_shows_what_follows() {
+        let written = [42, 1, 0, 0, 0x3e0e, 0, 0, 0, 0, 0];
+        assert_eq!(uav_host_bytes(&written, 0, 0x2_0000, 0), 0x3e0e * 4);
+        assert_eq!(uav_host_bytes(&written, 0, 0x1000, 0), 0x1000);
+        let read = [42, 1, 0x1688, 0, 0, 0, 0x3e0e, 0, 0, 0];
+        assert_eq!(srv_host_bytes(&read, 0, 0x2_0000, 0), 0x3e0e * 4 + VIEW_SLACK as u32);
     }
 
     #[test]
