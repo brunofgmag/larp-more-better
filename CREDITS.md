@@ -29,6 +29,7 @@ The BUILD.txt file is a text file that is included in Windows archived files tha
 - [Darner](https://git.gtahub.st/TrustNo1/Darner), commit `b11a3e68` by NotGomenesai (GPL-3.0-or-later): a written typed buffer view ends with its last element, so a clear no longer runs into the buffer behind it (`crates/larp-gpu/src/descriptor/host.rs`). LarpSandwich Native (MishuMocha, GPL-3.0-or-later) named the program that does it and what one sees.
 - vodka 0.9.1, commit `8cfadee4` by 0xcreate0 (GPL-3.0): the hook on the title's getter of `visualsettings.dat` values, used here for the fade length of the far trees alone (`apps/larp/src/tree_crossfade.rs`).
 - [Darner](https://git.gtahub.st/TrustNo1/Darner), commit `e36b69f4` by trustno1-coder, on Hustler by CoinTosser (GPL-3.0-or-later), read in LarpSandwich Native (MishuMocha, GPL-3.0-or-later): every long frame says in one line what held it up (`crates/larp-core/src/flight/slow.rs`), with the time the driver's own threads worked (`crates/larp-gpu/src/driver_threads.rs`).
+- vodka, commits `3f8b7d78` (which names @CUWF, #4407) and `3bfdc0f4` by skuzadev (GPL-3.0-or-later): a rainy sky wherever Rain Fix makes it rain, and showers as strong as their weather says (`apps/larp/src/rain.rs`).
 
 ## Reproducing a release from source
 
