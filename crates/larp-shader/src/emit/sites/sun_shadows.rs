@@ -422,7 +422,7 @@ pub mod tree_crossfade {
 
     fn doublings_of(value: Option<&str>) -> u32 {
         match value.map(str::trim) {
-            Some("2") => 1,
+            None | Some("" | "2") => 1,
             Some("4") => 2,
             _ => 0,
         }
@@ -506,8 +506,8 @@ pub mod tree_crossfade {
 
         #[test]
         fn only_2_and_4_make_the_change_longer() {
-            assert_eq!(doublings_of(None), 0);
-            for (value, times) in [("", 1.0), ("0", 1.0), ("1", 1.0), ("2", 2.0), (" 4 ", 4.0), ("3", 1.0), ("8", 1.0), ("2x", 1.0), ("on", 1.0)] {
+            assert_eq!(doublings_of(None), 1);
+            for (value, times) in [("", 2.0), ("0", 1.0), ("1", 1.0), ("2", 2.0), (" 4 ", 4.0), ("3", 1.0), ("8", 1.0), ("2x", 1.0), ("on", 1.0)] {
                 assert_eq!(with_switch(value, super::times), times, "{value:?}");
             }
         }
@@ -641,9 +641,9 @@ pub mod tree_crossfade {
         #[test]
         fn only_the_tree_programs_are_keyed_apart_and_only_while_it_is_on() {
             for cull in CULLS {
-                let [off, one, two, four] = ["", "1", "2", "4"].map(|v| with_switch(v, || super::super::rules(cull.hash)));
-                assert_eq!((off, one), (None, None), "{:016x}", cull.hash);
-                assert!(two.is_some() && four.is_some() && two != four, "{:016x}", cull.hash);
+                let [unset, one, two, four] = ["", "1", "2", "4"].map(|v| with_switch(v, || super::super::rules(cull.hash)));
+                assert_eq!(one, None, "{:016x}", cull.hash);
+                assert!(two.is_some() && four.is_some() && two != four && unset == two, "{:016x}", cull.hash);
             }
             assert_eq!(with_switch("4", || super::super::rules(0x0789_3bfb_77fe_cebb)), None);
         }
