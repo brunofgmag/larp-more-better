@@ -1775,6 +1775,86 @@ mod tests {
     }
 
     #[test]
+    fn a_pane_at_full_rate_culls_no_ray_in_any_row_and_gets_its_stock_culls_back_when_it_stops() {
+        if in_a_child_of_its_own() {
+            return;
+        }
+        let title = testing::ReflectionTitle::booted(None);
+        ray_reconstruction(true);
+        assert_eq!(title.pane_culls(), testing::STOCK_PANE_CULLS);
+        for full in [[true, false], [false, true], [true, true], [false, false]] {
+            larp_gpu::rrhit::set_glass_cut_enabled(full[0]);
+            larp_gpu::rrhit::set_water_cut_enabled(full[1]);
+            title.recreates();
+            let expected: [[[f32; 2]; 4]; PANES] =
+                std::array::from_fn(|pane| if full[pane] { [NEVER_CULL; 4] } else { testing::STOCK_PANE_CULLS[pane] });
+            assert_eq!(title.pane_culls(), expected, "{full:?}");
+        }
+        ray_reconstruction(false);
+    }
+
+    #[test]
+    fn reflections_leave_out_the_last_picture_only_with_the_cut_under_ray_reconstruction() {
+        if in_a_child_of_its_own() {
+            return;
+        }
+        let other = [0x0F, 0x92, 0xC0];
+        for (cut, rr, before, after) in [
+            (false, true, PICKED_FROM_ONE_UP, PICKED_FROM_ONE_UP),
+            (true, false, PICKED_FROM_ONE_UP, PICKED_FROM_ONE_UP),
+            (true, true, other, other),
+            (true, true, PICKED_FROM_ONE_UP, NEVER_PICKED),
+        ] {
+            let mock = title_guard::Guarded::new(0x0880_0000);
+            larp_gpu::rrhit::set_reflection_cut_enabled(cut);
+            ray_reconstruction(rr);
+            unsafe {
+                write(mock.base, SCREEN_SPACE_PICK, before);
+                prepare_baked(mock.base);
+                assert_eq!(read::<[u8; 3]>(mock.base, SCREEN_SPACE_PICK), after, "cut {cut}, RR {rr}");
+            }
+            BASE.store(0, Relaxed);
+        }
+        ray_reconstruction(false);
+    }
+
+    #[test]
+    fn the_reflection_lobe_keeps_the_titles_value_only_while_the_reserve_light_is_mixed_in() {
+        const CHILD: &str = "LARP_TEST_RESERVE_LOBE";
+        if std::env::var_os(CHILD).is_none() {
+            for raw_light in [None, Some("0")] {
+                let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+                child
+                    .args(["--exact", std::thread::current().name().unwrap()])
+                    .env(CHILD, "1")
+                    .env("LARP_RR_REFLECTION_CUT", "1")
+                    .env_remove("LARP_RR_RAW_LIGHT");
+                if let Some(raw_light) = raw_light {
+                    child.env("LARP_RR_RAW_LIGHT", raw_light);
+                }
+                let output = child.output().unwrap();
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}{}", String::from_utf8_lossy(&output.stderr));
+            }
+            return;
+        }
+
+        let mixed = std::env::var_os("LARP_RR_RAW_LIGHT").is_none();
+        let mock = title_guard::Guarded::new(0x0880_0000);
+        let base = mock.base;
+        larp_gpu::rrdecode::frontdoor::run_opaque_cut_for_test();
+        BASE.store(base, Relaxed);
+        unsafe {
+            write(base, SR_ACTIVE, 1u8);
+            write(base, SR_DENOISER_ACTIVE, 1u8);
+            write(base, SR_LOBE_BIAS, 0.2f32);
+            on_sr_frame_update(std::ptr::null_mut());
+            assert_eq!(read::<f32>(base, SR_LOBE_BIAS), if mixed { 0.2 } else { 0.0 }, "reserve mixed: {mixed}");
+        }
+        BASE.store(0, Relaxed);
+    }
+
+    #[test]
     fn the_opaque_rate_leaves_the_panes_alone() {
         if in_a_child_of_its_own() {
             return;
@@ -2060,6 +2140,10 @@ pub(crate) mod testing {
     }
 
     pub(crate) const STOCK_CULL: [f32; 2] = [0.0, 0.25];
+    pub(crate) const STOCK_PANE_CULLS: [[[f32; 2]; 4]; PANES] = [
+        [[0.0, 0.1], [0.0, 0.2], [0.0, 0.3], [0.0, 0.4]],
+        [[0.5, 0.6], [0.5, 0.7], [0.5, 0.8], [0.5, 0.9]],
+    ];
 
     pub(crate) unsafe fn retail_grid_shifts(base: usize) {
         unsafe {
@@ -2115,6 +2199,11 @@ pub(crate) mod testing {
                     write(mock.base, row + OPAQUE_CULL_REMAP, STOCK_CULL);
                 }
                 write(mock.base, super::Q3 + OPAQUE_CULL_REMAP, STOCK_CULL);
+                for (remap, culls) in PANE_CULL_REMAPS.into_iter().zip(STOCK_PANE_CULLS) {
+                    for (row, cull) in RATE_ROWS.into_iter().zip(culls) {
+                        write(mock.base, row + remap, cull);
+                    }
+                }
                 write(mock.base, GI_TIER, 2i32);
                 write(mock.base, SR_UPSCALE, 1u8);
                 UPSCALE_OK.store(true, Relaxed);
@@ -2141,6 +2230,10 @@ pub(crate) mod testing {
         pub(crate) fn pane_shifts(&self) -> [[u32; 4]; PANES] {
             let [low, medium, high] = HALF_RATE_ROWS;
             PANE_GRID_SHIFTS.map(|shift| [low, medium, high, super::Q3].map(|row| unsafe { read(self.mock.base, row + shift) }))
+        }
+
+        pub(crate) fn pane_culls(&self) -> [[[f32; 2]; 4]; PANES] {
+            PANE_CULL_REMAPS.map(|remap| RATE_ROWS.map(|row| unsafe { read(self.mock.base, row + remap) }))
         }
 
         pub(crate) fn tile_lists(&self) -> [[u64; 3]; 4] {
