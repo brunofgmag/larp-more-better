@@ -23,6 +23,9 @@ The BUILD.txt file is a text file that is included in Windows archived files tha
 
 ## Fixes brought from pull requests and from vodka
 
+- [#571](https://github.com/larp-more-better/larp-more-better/pull/571) by manupa14: both halves of a group finish adding their plants before the far plants' batch is counted (`crates/larp-shader/src/emit/by_hash/code.rs`).
+- [#459](https://github.com/larp-more-better/larp-more-better/pull/459) by ZakME: each reflection ray reads the UVs of the mesh it hit itself (`own_lanes` in `crates/larp-shader/src/emit/sites/table/`).
+- vodka 0.9.1, commit `da0e088c` by skuzadev, adapted there from recompdev/tequila `e3a51c1` and `e39ba54` (GPL-3.0): an object fading in stays hidden until the pipeline that draws part of its pixels is made (`hidden_while_pending` in `crates/larp-gpu/src/draw.rs`).
 - vodka 0.9.1, commit `8cfadee4` by 0xcreate0 (GPL-3.0): the hook on the title's getter of `visualsettings.dat` values, used here for the fade length of the far trees alone (`apps/larp/src/tree_crossfade.rs`).
 
 ## Reproducing a release from source
