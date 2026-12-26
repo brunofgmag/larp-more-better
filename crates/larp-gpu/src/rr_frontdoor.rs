@@ -47,12 +47,12 @@ pub(crate) const CONSTANTS: [(&str, (usize, u64)); 2] = [("f0c91b4d2578f5bf", (0
 static VIEWS_OF_CONSTANTS: Mutex<[Option<crate::descriptor::View>; 2]> = Mutex::new([None, None]);
 
 pub fn mixes_reserve() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        let off = |value: String| matches!(value.trim().to_ascii_lowercase().as_str(), "" | "0" | "off" | "false" | "no");
-        std::env::var("LARP_RR_REFLECTION_CUT").is_ok_and(|value| !off(value))
-            && !std::env::var("LARP_RR_RAW_LIGHT").is_ok_and(off)
-    })
+    static WANTED: OnceLock<bool> = OnceLock::new();
+    let wanted = *WANTED.get_or_init(|| {
+        !std::env::var("LARP_RR_RAW_LIGHT")
+            .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+    });
+    wanted && crate::rrhit::reflection_cut_enabled()
 }
 
 pub(crate) fn note_constants(which: usize, view: crate::descriptor::View) {
