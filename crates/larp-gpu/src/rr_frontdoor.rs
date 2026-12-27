@@ -1511,6 +1511,8 @@ static const int REACH = 8;
 static const uint TILE = 24u;
 static const float POLISHED = 0.0625;
 static const float ROUGH = 0.125;
+static const float SETTLED_FROM = 0.03;
+static const float SETTLED_WHOLE = 0.06;
 static const float SPREAD = 2.0;
 static const float ALIKE_ROUGHNESS = 0.1;
 static const float ALIKE_NORMAL = 0.9;
@@ -1589,6 +1591,10 @@ float glare_scale(float e) {
 
 float over_rough(float rough) {
     return saturate((rough - POLISHED) / (ROUGH - POLISHED));
+}
+
+float settled_share(float rough) {
+    return saturate((rough - SETTLED_FROM) / (SETTLED_WHOLE - SETTLED_FROM));
 }
 
 float3 at_its_surface_level(uint2 thread, float3 rgb, float e) {
@@ -1928,7 +1934,7 @@ void resolve(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 thr
         [branch] if (held > 0.0) reserved = steady_reserve(int2(p), group.xy, level);
     }
     float calm = 0.0;
-    [branch] if (traced && settled) calm = (options & 256u) != 0u ? 1.0 : over_rough(shown_surface(int2(p)).w);
+    [branch] if (traced && settled) calm = (options & 256u) != 0u ? 1.0 : settled_share(shown_surface(int2(p)).w);
     float3 settled_light = settled ? lerp(unpack_rgb(current[p]), reserved, held) : 0.0;
     [branch] if (traced && calm < 1.0) {
         float e = exposure[uint2(0,0)];
@@ -5557,6 +5563,17 @@ void test_guard() {
         let near = |a: f32, b: f32| (a - b).abs() < 0.02;
         let [none, half] = [0.0, 0.5].map(shown);
         assert!(near(none, 0.6) && near(half, 0.4), "{none} {half}");
+    }
+
+    #[test]
+    fn enamel_and_marble_take_the_settled_reflection_and_only_a_mirror_keeps_its_ray_on_d3d12() {
+        let shown = |smooth: u8| {
+            let surface = [smooth, POLISHED[1], POLISHED[2], POLISHED[3]];
+            unpack(over_the_settled_light(surface, Reserve { light: [0.2; 3], settled: 0.3, ..Default::default() }))[1]
+        };
+        let near = |a: f32, b: f32| (a - b).abs() < 0.03;
+        let [mirror, enamel] = [255, 239].map(shown);
+        assert!(near(mirror, 0.8) && near(enamel, 0.3), "{mirror} {enamel}");
     }
 
     #[test]
