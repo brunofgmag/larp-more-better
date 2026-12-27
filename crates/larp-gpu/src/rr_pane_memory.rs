@@ -161,6 +161,7 @@ RWTexture2D<float4> after : register(u2);
 SamplerState between : register(s0);
 
 static const float KEPT = 0.9;
+static const int AROUND = 2;
 static const float PEAK = 48.0;
 static const float SKY = 65504.0;
 static const float3 LUMINANCE = float3(0.2125, 0.7154, 0.0721);
@@ -216,8 +217,8 @@ void steady_pane(uint3 id : SV_DispatchThreadID) {
         [branch] if (past.a > 0.99) {
             float3 least = own;
             float3 most = own;
-            [loop] for (int y = -1; y <= 1; ++y) {
-                [loop] for (int x = -1; x <= 1; ++x) {
+            [loop] for (int y = -AROUND; y <= AROUND; ++y) {
+                [loop] for (int x = -AROUND; x <= AROUND; ++x) {
                     int2 near = p + int2(x, y);
                     if (any(near < 0) || any(near >= int2(size)) || !glass_ray(near)) continue;
                     float3 other = shade(radiance[near], e);
@@ -396,6 +397,13 @@ mod tests {
         let shown = 0.1 * 0.8 + 0.9 * 0.4;
         assert!((light - shown / (1.0 - shown)).abs() < 0.03, "{light}");
         assert_eq!(valid, 1.0);
+    }
+
+    #[test]
+    fn an_edge_two_pixels_away_is_still_remembered_on_d3d12() {
+        let [light, _] = remembered(|x, _| if x == 0 { 4.0 } else { 0.0 }, 0.4, true);
+        let shown = 0.9 * 0.4;
+        assert!((light - shown / (1.0 - shown)).abs() < 0.03, "{light}");
     }
 
     #[test]
