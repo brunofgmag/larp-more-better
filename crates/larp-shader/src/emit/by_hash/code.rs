@@ -2,6 +2,8 @@
 // an entry means); not part of the translator's identity (`crate::sources`): each
 // program's cache key takes what applies to it (`crate::emit::rules_for`).
 {
+const FOG_TAP_DEPTH_TOLERANCE: u32 = 0x3DCC_CCCD;
+const FOG_NEIGHBOUR_DEPTH_TOLERANCE: u32 = 0x3E19_999A;
 // PS_PedTexturedCutOutTint_Zero's entry into its ordered section with no earlier wave to
 // wait for: the stretch of the entries of its ten builds below, from the first read of
 // s18 (+0x00) to the last read of the exiting wave's id (+0x88). The words are those of
@@ -2169,5 +2171,33 @@ const SLOD_BATCH_CULL_REFLECT_AND_NO_CULL_LEAVE_AFTER_THEIR_GROUP: &[u32] = &[
             0xBF82_FB4D,
         ],
     },
+    Code { len: 6272, fnv: 0x548e_8f85_db5f_8d19, every_host: true, from: 0x4dc, to: 0x4e0, words: &[FOG_TAP_DEPTH_TOLERANCE] },
+    Code { len: 6272, fnv: 0x548e_8f85_db5f_8d19, every_host: true, from: 0x4ec, to: 0x4f0, words: &[FOG_TAP_DEPTH_TOLERANCE] },
+    Code { len: 6272, fnv: 0x548e_8f85_db5f_8d19, every_host: true, from: 0x4fc, to: 0x500, words: &[FOG_TAP_DEPTH_TOLERANCE] },
+    Code { len: 6272, fnv: 0x548e_8f85_db5f_8d19, every_host: true, from: 0x50c, to: 0x510, words: &[FOG_TAP_DEPTH_TOLERANCE] },
+    Code { len: 6272, fnv: 0x548e_8f85_db5f_8d19, every_host: true, from: 0x102c, to: 0x1030, words: &[FOG_TAP_DEPTH_TOLERANCE] },
+    Code { len: 6272, fnv: 0x548e_8f85_db5f_8d19, every_host: true, from: 0x103c, to: 0x1040, words: &[FOG_TAP_DEPTH_TOLERANCE] },
+    Code { len: 6272, fnv: 0x548e_8f85_db5f_8d19, every_host: true, from: 0x104c, to: 0x1050, words: &[FOG_TAP_DEPTH_TOLERANCE] },
+    Code { len: 6272, fnv: 0x548e_8f85_db5f_8d19, every_host: true, from: 0x105c, to: 0x1060, words: &[FOG_TAP_DEPTH_TOLERANCE] },
+    Code { len: 6272, fnv: 0x548e_8f85_db5f_8d19, every_host: true, from: 0x770, to: 0x774, words: &[FOG_NEIGHBOUR_DEPTH_TOLERANCE] },
+    Code { len: 6272, fnv: 0x548e_8f85_db5f_8d19, every_host: true, from: 0x854, to: 0x858, words: &[FOG_NEIGHBOUR_DEPTH_TOLERANCE] },
+    Code { len: 6272, fnv: 0x548e_8f85_db5f_8d19, every_host: true, from: 0x944, to: 0x948, words: &[FOG_NEIGHBOUR_DEPTH_TOLERANCE] },
+    Code { len: 6272, fnv: 0x548e_8f85_db5f_8d19, every_host: true, from: 0x12c0, to: 0x12c4, words: &[FOG_NEIGHBOUR_DEPTH_TOLERANCE] },
+    Code { len: 6272, fnv: 0x548e_8f85_db5f_8d19, every_host: true, from: 0x13a4, to: 0x13a8, words: &[FOG_NEIGHBOUR_DEPTH_TOLERANCE] },
+    Code { len: 6272, fnv: 0x548e_8f85_db5f_8d19, every_host: true, from: 0x1494, to: 0x1498, words: &[FOG_NEIGHBOUR_DEPTH_TOLERANCE] },
+    Code { len: 6272, fnv: 0xcf8c_9509_a643_b91c, every_host: true, from: 0x4dc, to: 0x4e0, words: &[FOG_TAP_DEPTH_TOLERANCE] },
+    Code { len: 6272, fnv: 0xcf8c_9509_a643_b91c, every_host: true, from: 0x4ec, to: 0x4f0, words: &[FOG_TAP_DEPTH_TOLERANCE] },
+    Code { len: 6272, fnv: 0xcf8c_9509_a643_b91c, every_host: true, from: 0x4fc, to: 0x500, words: &[FOG_TAP_DEPTH_TOLERANCE] },
+    Code { len: 6272, fnv: 0xcf8c_9509_a643_b91c, every_host: true, from: 0x50c, to: 0x510, words: &[FOG_TAP_DEPTH_TOLERANCE] },
+    Code { len: 6272, fnv: 0xcf8c_9509_a643_b91c, every_host: true, from: 0x102c, to: 0x1030, words: &[FOG_TAP_DEPTH_TOLERANCE] },
+    Code { len: 6272, fnv: 0xcf8c_9509_a643_b91c, every_host: true, from: 0x103c, to: 0x1040, words: &[FOG_TAP_DEPTH_TOLERANCE] },
+    Code { len: 6272, fnv: 0xcf8c_9509_a643_b91c, every_host: true, from: 0x104c, to: 0x1050, words: &[FOG_TAP_DEPTH_TOLERANCE] },
+    Code { len: 6272, fnv: 0xcf8c_9509_a643_b91c, every_host: true, from: 0x105c, to: 0x1060, words: &[FOG_TAP_DEPTH_TOLERANCE] },
+    Code { len: 6272, fnv: 0xcf8c_9509_a643_b91c, every_host: true, from: 0x770, to: 0x774, words: &[FOG_NEIGHBOUR_DEPTH_TOLERANCE] },
+    Code { len: 6272, fnv: 0xcf8c_9509_a643_b91c, every_host: true, from: 0x854, to: 0x858, words: &[FOG_NEIGHBOUR_DEPTH_TOLERANCE] },
+    Code { len: 6272, fnv: 0xcf8c_9509_a643_b91c, every_host: true, from: 0x944, to: 0x948, words: &[FOG_NEIGHBOUR_DEPTH_TOLERANCE] },
+    Code { len: 6272, fnv: 0xcf8c_9509_a643_b91c, every_host: true, from: 0x12c0, to: 0x12c4, words: &[FOG_NEIGHBOUR_DEPTH_TOLERANCE] },
+    Code { len: 6272, fnv: 0xcf8c_9509_a643_b91c, every_host: true, from: 0x13a4, to: 0x13a8, words: &[FOG_NEIGHBOUR_DEPTH_TOLERANCE] },
+    Code { len: 6272, fnv: 0xcf8c_9509_a643_b91c, every_host: true, from: 0x1494, to: 0x1498, words: &[FOG_NEIGHBOUR_DEPTH_TOLERANCE] },
 ]
 }
