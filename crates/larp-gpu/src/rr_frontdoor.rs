@@ -51,6 +51,16 @@ pub fn set_reflection_memory_enabled(on: bool) {
     opaque_memory::want(on);
 }
 
+/// Whether the reflections are kept by our own memory because no Ray Reconstruction is asked for.
+pub fn remembers() -> bool {
+    reflection_memory_enabled() && !crate::dlss::rr_requested()
+}
+
+/// Whether the reflections are read from every ray instead of the title's own pick.
+pub fn takes_rays() -> bool {
+    crate::dlss::rr_denoising() || remembers()
+}
+
 /// # Safety
 /// As `opaque_memory::steady`.
 pub unsafe fn steady_opaque(command: usize, r: OpaqueMemory) -> bool {
@@ -1917,7 +1927,8 @@ void resolve(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 thr
         held = reserve_share(int2(p));
         [branch] if (held > 0.0) reserved = steady_reserve(int2(p), group.xy, level);
     }
-    float calm = traced && settled ? over_rough(shown_surface(int2(p)).w) : 0.0;
+    float calm = 0.0;
+    [branch] if (traced && settled) calm = (options & 256u) != 0u ? 1.0 : over_rough(shown_surface(int2(p)).w);
     float3 settled_light = settled ? lerp(unpack_rgb(current[p]), reserved, held) : 0.0;
     [branch] if (traced && calm < 1.0) {
         float e = exposure[uint2(0,0)];
@@ -2088,6 +2099,7 @@ const OWN_MATERIAL: u32 = 16;
 const FRAME_ON_CARD: u32 = 32;
 const SCALES_ON_CARD: u32 = 64;
 const SETTLED: u32 = 128;
+const EVERY_SURFACE: u32 = 256;
 const FIXED_WORDS: usize = 20;
 #[cfg(test)]
 const TURN_WORD: usize = SCALES_WORD - 1;
@@ -2207,8 +2219,11 @@ pub fn opaque_cut_active() -> bool {
     if OPAQUE_CUT_FOR_TEST.load(Relaxed) {
         return true;
     }
+    if remembers() {
+        let _ = super::pass();
+    }
     GEOMETRY.get().is_some()
-        && crate::dlss::rr_denoising()
+        && takes_rays()
         && crate::rrhit::reflection_cut_runs()
         && PIPELINES.get().is_some_and(|passes| passes.iter().all(Result::is_ok))
 }
@@ -3240,7 +3255,8 @@ fn resolve(command: usize, r: OpaqueResolve) -> ResultOf<()> {
     ];
     let mut words = [0; RESOLVE_WORDS];
     let settled = u32::from(r.kept.is_some()) * SETTLED;
-    let options = resolve_options(false, exposure_knee_enabled()) | rays_by_surface() | settled;
+    let every_surface = u32::from(r.kept.is_some() && remembers()) * EVERY_SURFACE;
+    let options = resolve_options(false, exposure_knee_enabled()) | rays_by_surface() | settled | every_surface;
     words[..6].copy_from_slice(&[r.size[0], r.size[1], r.grid[0], r.grid[1], rate, options]);
     words[6..FIXED_WORDS].copy_from_slice(&camera_words);
     words[FIXED_WORDS] = crate::frame::current() as u32;
@@ -5517,8 +5533,12 @@ void test_guard() {
     }
 
     fn over_the_settled_light(normal: [u8; 4], reserve: Reserve) -> u32 {
+        settled_under(0, normal, reserve)
+    }
+
+    fn settled_under(asked: u32, normal: [u8; 4], reserve: Reserve) -> u32 {
         let cells = evenly_lit(|_, _| 0.8, normal);
-        let options = resolve_options(true, true) | BY_SURFACE | MIXED | SETTLED;
+        let options = resolve_options(true, true) | BY_SURFACE | MIXED | SETTLED | asked;
         resolve_lit(cells, 1, own_ray(cells), 1.0, options, Some([[1; 16]; 12]), 0.001, Some(reserve)).rgb[6][RIM_AT]
     }
 
@@ -5529,6 +5549,14 @@ void test_guard() {
         assert!(near(settled, 0.6), "{settled}");
         let mirror = unpack(over_the_settled_light(POLISHED, Reserve { light: [0.2; 3], settled: 0.3, ..Default::default() }))[1];
         assert!((mirror - 0.8).abs() < 0.03, "{mirror}");
+    }
+
+    #[test]
+    fn with_no_ray_reconstruction_a_mirror_keeps_the_settled_reflection_too_on_d3d12() {
+        let shown = |share| unpack(settled_under(EVERY_SURFACE, POLISHED, Reserve { light: [0.2; 3], share, settled: 0.6, ..Default::default() }))[1];
+        let near = |a: f32, b: f32| (a - b).abs() < 0.02;
+        let [none, half] = [0.0, 0.5].map(shown);
+        assert!(near(none, 0.6) && near(half, 0.4), "{none} {half}");
     }
 
     #[test]

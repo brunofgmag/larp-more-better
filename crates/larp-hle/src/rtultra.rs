@@ -489,7 +489,8 @@ unsafe fn arm_pane_rates(base: usize, reset_hooked: bool, destroy_hooked: bool, 
 }
 
 unsafe fn leave_out_the_screen(base: usize) {
-    if !larp_gpu::rrhit::reflection_cut_enabled() || !larp_gpu::dlss::rr_requested() {
+    let remembered = larp_gpu::rrdecode::frontdoor::reflection_memory_enabled();
+    if !larp_gpu::rrhit::reflection_cut_enabled() || !(larp_gpu::dlss::rr_requested() || remembered) {
         return;
     }
     match unsafe { larp_loader::callhook::patch_bytes(base + SCREEN_SPACE_PICK, &PICKED_FROM_ONE_UP, &NEVER_PICKED) } {

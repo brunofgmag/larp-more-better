@@ -89,7 +89,11 @@ pub(crate) fn word(kind: u32, slot: u8, pane: Option<&PaneNoise>, seed: u32) -> 
             return Some(if pane.is_some_and(|noise| noise.take_word(slot)) { RR_ON } else { 0 });
         }
         USER_SUN_RR if slot == RR_REFLECTION_GATE_SLOT => {
-            crate::rrdecode::frontdoor::opaque_cut_active()
+            let cut = crate::rrdecode::frontdoor::opaque_cut_active();
+            if cut && crate::rrdecode::frontdoor::remembers() {
+                return Some(RR_ON);
+            }
+            cut
         }
         USER_SUN_RR => sun_shadows_abi::rr_enabled(),
         USER_SUN_SEED => return Some(seed),

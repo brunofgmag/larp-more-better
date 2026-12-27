@@ -1004,12 +1004,8 @@ fn pending_prepass(index: usize) -> Option<Result<Prepass, Outcome>> {
     PREPASS.with(|pending| pending[index].take().map(|pending| pending.result))
 }
 
-fn panes_take_rays() -> bool {
-    larp_gpu::dlss::rr_denoising() || rr::reflection_memory_enabled() && !larp_gpu::dlss::rr_requested()
-}
-
 unsafe extern "system" fn pane_prepass_phase<const INDEX: usize>() {
-    if !panes_take_rays() && !has_open_ticket() {
+    if !rr::takes_rays() && !has_open_ticket() {
         unsafe { call(0x3598ef0) };
         return;
     }
@@ -1022,7 +1018,7 @@ unsafe extern "system" fn pane_prepass_phase<const INDEX: usize>() {
 unsafe extern "system" fn pane_prepass(ctx: usize, arguments: usize, flags: u32) {
     let dispatch: unsafe extern "system" fn(usize, usize, u32) =
         unsafe { std::mem::transmute(base() + 0x248ca90) };
-    if !panes_take_rays() {
+    if !rr::takes_rays() {
         unsafe { dispatch(ctx, arguments, flags) };
         return;
     }
@@ -1211,7 +1207,7 @@ fn history_for(index: usize) -> Option<[usize; 2]> {
 }
 
 unsafe extern "system" fn spatial<const INDEX: usize>() {
-    let denoising = if INDEX == 0 { larp_gpu::dlss::rr_denoising() } else { panes_take_rays() };
+    let denoising = rr::takes_rays();
     // The opaque edge also follows pane target recreation during an SR fallback.
     if !denoising && !has_open_ticket() && !DIRTY[INDEX].load(Acquire)
         && !(INDEX == 0 && larp_gpu::dlss::rr_requested())
