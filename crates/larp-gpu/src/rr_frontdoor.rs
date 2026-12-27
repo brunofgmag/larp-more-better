@@ -1737,18 +1737,20 @@ bool reconstruct(int2 p, int2 q, Site here, bool guided, bool outer, float e,
 }
 
 static const uint WIDE_TAPS = 64u;
-static const uint WIDE_STEP = 4u;
 static const float WIDE_REACH = 0.02;
 static const float LEAST_REACH = 4.0;
 static const float ABOVE_THE_WALL = 1.05;
+static const float RARE_LIT = 0.2;
+static const float WIDE_LIT = 0.35;
+static const float FEW_TAPS = 6.0;
 
 groupshared float2 wide_seen[WIDE_TAPS];
 groupshared uint wide_kind[WIDE_TAPS];
+groupshared float3 wide_ray[WIDE_TAPS];
 
 int2 wide_place(uint2 group, uint tap) {
     float2 corner = float2(group * 8u);
-    float2 moved = corner + 5.58823824 * float((turn + 3u) & 7u);
-    float first = 6.28318548 * frac(52.9829178 * frac(dot(moved, float2(0.0671105608, 0.00583714992))));
+    float first = 6.28318548 * frac(52.9829178 * frac(dot(corner, float2(0.0671105608, 0.00583714992))));
     float reach = max(WIDE_REACH * float(size.y), LEAST_REACH) * sqrt((float(tap) + 0.5) / float(WIDE_TAPS));
     float angle = first + float(tap) * 2.39996314;
     return clamp(int2(round(corner + 3.5 + reach * float2(cos(angle), sin(angle)))), int2(0, 0), int2(size) - 1);
@@ -1759,37 +1761,41 @@ void read_wide(uint2 group, uint tap, float e) {
     float3 light = reserve[at];
     wide_seen[tap] = float2(level_of(all(isfinite(light)) ? max(light, 0.0) : 0.0, e), inverse_distance(at));
     wide_kind[tap] = scene_stencil[at].y;
+    wide_ray[tap] = eye_ray(at);
 }
 
 float above_the_wall(float level) {
     return max(ABOVE_THE_WALL * level, level + 0.005);
 }
 
-float3 steady_reserve(int2 p, uint2 group, float e) {
+float3 steady_reserve(int2 p, float e) {
     float3 kept = reserve_around(p, e);
     float own = level_of(kept, e);
     uint flags = scene_stencil[p].y;
     float3 normal = shown_surface(p).xyz;
     float here = inverse_distance(p);
     float side = dot(normal, eye_ray(p));
-    float levels[WIDE_TAPS / WIDE_STEP];
+    float levels[WIDE_TAPS];
     uint count = 0u;
-    [loop] for (uint tap = (uint(p.x) + 2u * uint(p.y) + turn) % WIDE_STEP; tap < WIDE_TAPS; tap += WIDE_STEP) {
+    float mean = 0.0;
+    [loop] for (uint tap = 0u; tap < WIDE_TAPS; ++tap) {
         uint kind = wide_kind[tap];
         if (((kind ^ flags) & 0x70u) != 0u || (kind & 7u) == 0u) continue;
         float2 seen = wide_seen[tap];
-        if (abs(seen.y * side - here * dot(normal, eye_ray(wide_place(group, tap)))) > 0.02 * abs(here * side)) continue;
+        if (abs(seen.y * side - here * dot(normal, wide_ray[tap])) > 0.02 * abs(here * side)) continue;
         levels[count++] = seen.x;
+        mean += seen.x;
     }
-    if (count < 4u) return kept;
-    float mean = 0.0;
-    [loop] for (uint a = 0u; a < count; ++a) mean += levels[a];
-    float usual = above_the_wall(mean / float(count));
+    float usual = above_the_wall(mean / max(float(count), 1.0));
     float2 wall = 0.0;
-    [loop] for (uint b = 0u; b < count; ++b) if (levels[b] <= usual) wall += float2(levels[b], 1.0);
+    [loop] for (uint at = 0u; at < count; ++at) if (levels[at] <= usual) wall += float2(levels[at], 1.0);
     float ceiling = above_the_wall(wall.x / max(wall.y, 1.0));
     if (own <= ceiling) return kept;
-    return untone(tone(kept, e) * (ceiling / own), e);
+    float lit = 0.0;
+    [loop] for (uint of = 0u; of < count; ++of) lit += saturate((levels[of] - ceiling) / max(own - ceiling, 1e-6) * 2.0);
+    float rare = saturate((WIDE_LIT - lit / max(float(count), 1.0)) / (WIDE_LIT - RARE_LIT));
+    float sure = saturate((float(count) - FEW_TAPS) / FEW_TAPS);
+    return untone(tone(kept, e) * lerp(1.0, ceiling / own, rare * sure), e);
 }
 
 [RootSignature(RS)]
@@ -1832,7 +1838,7 @@ void resolve(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 thr
         }
         [branch] if (found && (options & 8u) != 0u) {
             float held = reserve_share(int2(p));
-            [branch] if (held > 0.0) ray.rgb = lerp(ray.rgb, steady_reserve(int2(p), group.xy, glare_scale(e)), held);
+            [branch] if (held > 0.0) ray.rgb = lerp(ray.rgb, steady_reserve(int2(p), glare_scale(e)), held);
         }
         [branch] if (found) {
             current[p] = pack_rgb((options & 2u) != 0u ? ray.rgb : knee(ray.rgb, e));
@@ -1968,6 +1974,7 @@ const OWN_MATERIAL: u32 = 16;
 const FRAME_ON_CARD: u32 = 32;
 const SCALES_ON_CARD: u32 = 64;
 const FIXED_WORDS: usize = 20;
+const TURN_WORD: usize = SCALES_WORD - 1;
 const SCALES_WORD: usize = FIXED_WORDS + 1;
 const CURVES_WORD: usize = FIXED_WORDS + 4;
 const RESOLVE_WORDS: usize = CURVES_WORD + 16;
@@ -4591,6 +4598,7 @@ void test_guard() {
     }
 
     const RIM_AT: usize = 8;
+    const GLOW_ROWS: std::ops::Range<usize> = 5..10;
 
     #[derive(Clone, Copy, Default)]
     struct Reserve {
@@ -4599,6 +4607,8 @@ void test_guard() {
         share_by_roughness: f32,
         material: [u8; 4],
         rim: f32,
+        glow: f32,
+        turn: u32,
     }
 
     fn resolve_lit<const W: usize, const H: usize>(
@@ -4688,7 +4698,10 @@ void test_guard() {
             let small = |[r, g, b]: [f32; 3]| small_float(r, 6) | (small_float(g, 6) << 11) | (small_float(b, 5) << 22);
             let word = |plane: usize, [x, y]: [usize; 2]| match plane {
                 0 => small(shot([x, y]).map_or([0.; 3], |s| s.radiance)),
-                RESERVE_READ => reserve.map_or(0, |reserve| small(if x == RIM_AT && reserve.rim > 0.0 { [reserve.rim; 3] } else { reserve.light })),
+                RESERVE_READ => reserve.map_or(0, |reserve| {
+                    let glows = reserve.glow > 0.0 && GLOW_ROWS.contains(&y);
+                    small(if x == RIM_AT && reserve.rim > 0.0 { [reserve.rim; 3] } else if glows { [reserve.glow; 3] } else { reserve.light })
+                }),
                 SHINE_READ => 0,
                 MATERIAL_READ => reserve.map_or(0, |reserve| u32::from_le_bytes(reserve.material)),
                 1 => shot([x, y]).map_or(0, |s| s.metres.to_bits()),
@@ -4773,6 +4786,7 @@ void test_guard() {
             let mut words = [0; RESOLVE_WORDS];
             let options = options | u32::from(frame.is_some()) * FRAME_ON_CARD;
             words[..6].copy_from_slice(&[size[0], size[1], grid[0], grid[1], rate, options]);
+            words[TURN_WORD] = reserve.map_or(0, |reserve| reserve.turn);
             words[SCALES_WORD..SCALES_WORD + 2].fill(1.0f32.to_bits());
             words[7] = NEAR.to_bits();
             words[8] = tangent.to_bits();
@@ -5289,6 +5303,31 @@ void test_guard() {
         let got = resolve_lit(cells, 1, own_ray(cells), 1.0, options, Some([[1; 16]; 12]), 0.001, Some(reserve)).rgb;
         let rim = unpack(got[6][RIM_AT])[1];
         assert!((0.15..0.3).contains(&rim), "{rim}");
+    }
+
+    #[test]
+    fn a_soft_glow_on_a_thin_post_does_not_blink_from_frame_to_frame_on_d3d12() {
+        const POST: u8 = 1;
+        let options = resolve_options(true, true) | BY_SURFACE | MIXED;
+        let mut worst = 0.0f32;
+        for post in [14..17, 13..18] {
+            let on_post = |x: usize| post.contains(&x);
+            let cells: [[Cell; 32]; 15] = std::array::from_fn(|_| {
+                std::array::from_fn(|x| Cell { radiance: [0.2; 3], traced: true, metres: if on_post(x) { 2.0 } else { 20.0 }, normal: UP })
+            });
+            let frames: Vec<_> = (0..4)
+                .map(|turn| {
+                    let reserve = Reserve { light: [0.2; 3], share: 1.0, glow: 0.8, turn, ..Default::default() };
+                    resolve_lit(cells, 1, own_ray(cells), 1.0, options, Some([[POST; 32]; 15]), 0.001, Some(reserve)).rgb
+                })
+                .collect();
+            for x in post.clone() {
+                let seen = frames.iter().map(|frame| unpack(frame[7][x])[1]);
+                let (low, high) = seen.fold((f32::MAX, 0.0f32), |(low, high), v| (low.min(v), high.max(v)));
+                worst = worst.max((high - low) / high);
+            }
+        }
+        assert!(worst < 0.1, "{worst}");
     }
 
     #[test]
