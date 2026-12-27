@@ -52,6 +52,29 @@ pub fn mixes_reserve() -> bool {
     wanted && crate::rrhit::reflection_cut_enabled()
 }
 
+static SETTLED_ROUGH: OnceLock<AtomicBool> = OnceLock::new();
+
+fn settled_rough_switch() -> &'static AtomicBool {
+    SETTLED_ROUGH.get_or_init(|| {
+        AtomicBool::new(
+            !std::env::var("LARP_RR_SETTLED_ROUGH")
+                .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")),
+        )
+    })
+}
+
+pub fn settled_rough_enabled() -> bool {
+    settled_rough_switch().load(Relaxed)
+}
+
+pub fn set_settled_rough_enabled(on: bool) {
+    settled_rough_switch().store(on, Relaxed);
+}
+
+pub fn settles_rough() -> bool {
+    settled_rough_enabled() && mixes_reserve()
+}
+
 pub(crate) fn note_constants(which: usize, view: crate::descriptor::View) {
     VIEWS_OF_CONSTANTS.lock().unwrap_or_else(|e| e.into_inner())[which] = Some(view);
 }
@@ -1741,6 +1764,14 @@ static const uint WIDE_STEP = 4u;
 static const float WIDE_REACH = 0.02;
 static const float LEAST_REACH = 4.0;
 static const float ABOVE_THE_WALL = 1.05;
+float3 unpack_rgb(uint word) {
+    return float3(word & 511u, (word >> 9u) & 511u, (word >> 18u) & 511u) * exp2(float(word >> 27u) - 24.0);
+}
+
+float settled_share(float rough, float held) {
+    return saturate((rough - POLISHED) / (ROUGH - POLISHED)) * saturate(1.0 - 2.0 * held);
+}
+
 static const float RARE_LIT = 0.2;
 static const float WIDE_LIT = 0.35;
 
@@ -1833,14 +1864,22 @@ void resolve(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 thr
                 if (!found) found = reconstruct(int2(p), int2(q), site, false, true, glare, ray, matched);
             }
         }
+        bool settled = (options & 128u) != 0u;
+        float held = 0.0;
         [branch] if (found && (options & 8u) != 0u) {
-            float held = reserve_share(int2(p));
+            held = reserve_share(int2(p));
             [branch] if (held > 0.0) ray.rgb = lerp(ray.rgb, steady_reserve(int2(p), group.xy, glare_scale(e)), held);
         }
         [branch] if (found) {
-            current[p] = pack_rgb((options & 2u) != 0u ? ray.rgb : knee(ray.rgb, e));
+            float3 light = (options & 2u) != 0u ? ray.rgb : knee(ray.rgb, e);
+            float calm = settled ? settled_share(shown_surface(int2(p)).w, held) : 0.0;
+            [branch] if (calm > 0.0) {
+                float glare = glare_scale(e);
+                light = untone(lerp(tone(light, glare), tone(unpack_rgb(current[p]), glare), calm), glare);
+            }
+            [branch] if (calm < 1.0) current[p] = pack_rgb(light);
         } else {
-            current[p] = previous[p];
+            [branch] if (!settled) current[p] = previous[p];
             ray = (Ray)0;
             // The third private texel accumulates only history fallbacks.
             if (size.x > 2u) InterlockedAdd(metres[uint2(2, size.y)], 1u);
@@ -1879,6 +1918,18 @@ void reset(uint3 id : SV_DispatchThreadID) {
         }
         if (has_stats != 0u) { stats0[id.xy] = 0; stats1[id.xy] = 0; }
     }
+}
+"#;
+
+const KEEP: &str = r#"
+#define RS "RootConstants(num32BitConstants=2,b0), DescriptorTable(SRV(t0,numDescriptors=1), UAV(u0,numDescriptors=1))"
+cbuffer Dimensions : register(b0) { uint2 size; };
+Texture2D<float3> reserve : register(t0);
+RWTexture2D<float3> kept : register(u0);
+[RootSignature(RS)]
+[numthreads(8,8,1)]
+void keep(uint3 id : SV_DispatchThreadID) {
+    if (all(id.xy < size)) kept[id.xy] = reserve[id.xy];
 }
 "#;
 
@@ -1970,6 +2021,7 @@ const MATERIAL_READ: usize = 12;
 const OWN_MATERIAL: u32 = 16;
 const FRAME_ON_CARD: u32 = 32;
 const SCALES_ON_CARD: u32 = 64;
+const SETTLED: u32 = 128;
 const FIXED_WORDS: usize = 20;
 const TURN_WORD: usize = SCALES_WORD - 1;
 const SCALES_WORD: usize = FIXED_WORDS + 1;
@@ -2069,6 +2121,7 @@ pub(crate) fn compile_live_pass(device: &ID3D12Device, source: &str, entry: wind
 }
 
 static PIPELINES: OnceLock<[Result<Pass, String>; 2]> = OnceLock::new();
+static KEEP_PIPELINE: OnceLock<Result<Pass, String>> = OnceLock::new();
 
 #[cfg(feature = "test-hooks")]
 static OPAQUE_CUT_FOR_TEST: AtomicBool = AtomicBool::new(false);
@@ -2094,6 +2147,10 @@ pub fn opaque_cut_active() -> bool {
 /// Called by the RR startup worker. Publish both pipelines together so a
 /// frame cannot bypass stock before the history reset is available.
 pub(crate) fn prewarm_pipelines(device: &ID3D12Device) {
+    KEEP_PIPELINE.get_or_init(|| {
+        compile_live_pass(device, KEEP, s!("keep"))
+            .inspect_err(|error| tracing::warn!(%error, "RR reserve light pipeline warm-up failed"))
+    });
     PIPELINES.get_or_init(|| {
         [(RESOLVE, s!("resolve")), (RESET, s!("reset"))].map(|(source, entry)| {
             compile_live_pass(device, source, entry)
@@ -2622,6 +2679,69 @@ pub fn clear_captures() {
     *captures = Captures::default();
 }
 
+pub struct KeptReserve {
+    size: [u32; 2],
+    texture: ID3D12Resource,
+}
+
+static KEPT_RESERVE: Mutex<Option<Arc<KeptReserve>>> = Mutex::new(None);
+
+fn kept_target(device: &ID3D12Device, size: [u32; 2]) -> ResultOf<Arc<KeptReserve>> {
+    let mut held = KEPT_RESERVE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(kept) = held.as_ref().filter(|kept| kept.size == size) {
+        return Ok(kept.clone());
+    }
+    let texture = output_as(device, size, DXGI_FORMAT_R11G11B10_FLOAT).map_err(Retry)?;
+    Ok(held.insert(Arc::new(KeptReserve { size, texture })).clone())
+}
+
+/// # Safety
+/// The caller owns the title DIRECT list and has made `reserve` shader-readable on it.
+pub unsafe fn keep_reserve(command: usize, size: [u32; 2], reserve: usize) -> ResultOf<Arc<KeptReserve>> {
+    let device = &crate::host::host().ok_or(Retry("no device"))?.device;
+    let pass = KEEP_PIPELINE
+        .get()
+        .ok_or(Retry("reserve light pipeline still warming"))?
+        .as_ref()
+        .map_err(|_| RecordError::Permanent("reserve light pipeline failed"))?;
+    let format = DXGI_FORMAT_R11G11B10_FLOAT;
+    let [reserve] = Surface::get_many([reserve]);
+    let reserve = reserve
+        .filter(|s| s.desc().Format == format && s.usable(size, false))
+        .ok_or(Retry("no reserve light to keep"))?;
+    let kept = kept_target(device, size)?;
+    let mut lease = private_heap(device, Table::Reset)?;
+    let ids = [reserve.alias.unwrap_or(reserve.id) as This];
+    let written = kept.clone();
+    let run = move |back| {
+        crate::list::with_state(back, |list, state| {
+            reserve.use_on(list, false);
+            let whole = [reserve.desc().Width, u64::from(reserve.desc().Height)];
+            let extent = size.map(u64::from);
+            lease.get().bind(device, 0, Some(reserve.texture()), format, whole, 0, false, Some(identity(&reserve.host)));
+            lease.get().bind(device, 1, Some(&written.texture), format, extent, 0, true, Some(identity(&written)));
+            barriers::flush(list);
+            list.mark_work();
+            list.foreign(|| {
+                let turn = |before, after| {
+                    // SAFETY: the list holds the texture until its work retires.
+                    unsafe { list.list().ResourceBarrier(&[crate::host::transition(&written.texture, before, after)]) };
+                };
+                turn(READ, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                pane_dispatch(list, pass, lease.slot.as_ref().unwrap(), &size, None);
+                turn(D3D12_RESOURCE_STATE_UNORDERED_ACCESS, READ);
+            });
+            state.after_foreign(list);
+            list.hold(Box::new((lease, written)));
+        });
+    };
+    if unsafe { HostList::defer_foreign_pass(command as This, &ids, run) } {
+        Ok(kept)
+    } else {
+        Err(Retry("missing or closed DIRECT list"))
+    }
+}
+
 pub struct OpaqueResolve {
     pub size: [u32; 2],
     pub grid: [u32; 2],
@@ -2631,6 +2751,8 @@ pub struct OpaqueResolve {
     pub writes: [usize; 2],
     /// The probes' mirrored light and the surface's reflectance.
     pub light: [usize; 2],
+    /// The probes' light as it was before the title's own passes, when history j already holds their result.
+    pub kept: Option<Arc<KeptReserve>>,
 }
 
 fn stride(size: [u32; 2], grid: [u32; 2]) -> Option<u32> {
@@ -2792,6 +2914,7 @@ fn enqueue<const N: usize, const R: usize, const W: usize>(
     mut reads: [(Option<Surface>, DXGI_FORMAT); R],
     mut writes: [(Option<Surface>, DXGI_FORMAT); W],
     capture: Option<Arc<Capture>>,
+    kept: Option<Arc<KeptReserve>>,
 ) -> Result<(), Refused> {
     let no_device = || Refused::retry(ResetRefusal::Pipeline, "no host device");
     let device = &crate::host::host().ok_or_else(no_device)?.device;
@@ -2912,6 +3035,18 @@ fn enqueue<const N: usize, const R: usize, const W: usize>(
                     surface.as_ref().map(|s| identity(&s.host)),
                 );
             }
+            if let Some(kept) = &kept {
+                lease.get().bind(
+                    device,
+                    RESERVE_READ,
+                    Some(&kept.texture),
+                    DXGI_FORMAT_R11G11B10_FLOAT,
+                    kept.size.map(u64::from),
+                    0,
+                    false,
+                    Some(identity(kept)),
+                );
+            }
             if let Some(c) = lease.capture.as_ref() {
                 lease.slot.as_mut().unwrap().bind(
                     device,
@@ -2949,7 +3084,7 @@ fn enqueue<const N: usize, const R: usize, const W: usize>(
             if let Some(slot) = exposure.clone() {
                 list.after_signal(move |signal| slot.submitted(signal));
             }
-            list.hold(Box::new((lease, exposure)));
+            list.hold(Box::new((lease, exposure, kept)));
         });
     };
     if !unsafe { HostList::defer_foreign_pass(command as This, &ids[..count], run) } {
@@ -3028,7 +3163,8 @@ fn resolve(command: usize, r: OpaqueResolve) -> ResultOf<()> {
         write(current, r.size, uint)?,
     ];
     let mut words = [0; RESOLVE_WORDS];
-    let options = resolve_options(false, exposure_knee_enabled()) | rays_by_surface();
+    let settled = u32::from(r.kept.is_some()) * SETTLED;
+    let options = resolve_options(false, exposure_knee_enabled()) | rays_by_surface() | settled;
     words[..6].copy_from_slice(&[r.size[0], r.size[1], r.grid[0], r.grid[1], rate, options]);
     words[6..FIXED_WORDS].copy_from_slice(&camera_words);
     words[FIXED_WORDS] = crate::frame::current() as u32;
@@ -3038,6 +3174,7 @@ fn resolve(command: usize, r: OpaqueResolve) -> ResultOf<()> {
         reads,
         writes,
         Some(capture_target(device, r.size)?),
+        r.kept,
     )?;
     Ok(())
 }
@@ -3086,6 +3223,7 @@ fn reset(command: usize, size: [u32; 2], stencil: usize, resources: [usize; 4]) 
         [size[0], size[1], stats as u32],
         [(Some(stencil), flags)],
         writes,
+        None,
         None,
     )?;
     clear_captures();
@@ -4989,7 +5127,7 @@ void test_guard() {
             let before = UNMADE_PREVIOUS_HISTORIES.load(Relaxed);
             let writes = [mirror as usize, current as usize];
             let reads = [0, 0, 0, 0, 0, previous as usize];
-            let error = resolve(NO_LIST, OpaqueResolve { size: SIZE, grid: SIZE, reads, writes, light: [0; 2] }).unwrap_err();
+            let error = resolve(NO_LIST, OpaqueResolve { size: SIZE, grid: SIZE, reads, writes, light: [0; 2], kept: None }).unwrap_err();
             (error, UNMADE_PREVIOUS_HISTORIES.load(Relaxed) - before)
         };
 
@@ -5290,6 +5428,33 @@ void test_guard() {
         let near = |a: f32, b: f32| (a - b).abs() < 0.03;
         let [none, half, whole] = [0.0, 0.5, 1.0].map(shown);
         assert!(near(none, 0.8) && near(half, 0.5) && near(whole, 0.2), "{none} {half} {whole}");
+    }
+
+    fn over_the_settled_light(normal: [u8; 4], share: f32) -> u32 {
+        let cells = evenly_lit(|_, _| 0.8, normal);
+        let options = resolve_options(true, true) | BY_SURFACE | MIXED | SETTLED;
+        let reserve = Reserve { light: [0.2; 3], share, ..Default::default() };
+        resolve_lit(cells, 1, own_ray(cells), 1.0, options, Some([[1; 16]; 12]), 0.001, Some(reserve)).rgb[6][8]
+    }
+
+    #[test]
+    fn rough_metal_keeps_the_settled_reflection_and_a_mirror_shows_its_own_ray_on_d3d12() {
+        assert_eq!(over_the_settled_light(UP, 0.0), SENTINELS[0]);
+        let mirror = unpack(over_the_settled_light(POLISHED, 0.0))[1];
+        assert!((mirror - 0.8).abs() < 0.03, "{mirror}");
+    }
+
+    #[test]
+    fn a_wall_lit_by_the_reserve_light_ignores_the_settled_reflection_on_d3d12() {
+        let wall = unpack(over_the_settled_light(UP, 0.5))[1];
+        assert!((wall - 0.5).abs() < 0.03, "{wall}");
+    }
+
+    #[test]
+    fn a_pixel_with_no_ray_keeps_the_settled_reflection_on_d3d12() {
+        let options = resolve_options(true, true) | SETTLED;
+        let got = resolve_seen([[ROUGH; 3]; 3], 1, |_| None, 1.0, options, Some([[1; 3]; 3]), 0.001);
+        assert_eq!(got.rgb, [[SENTINELS[0]; 3]; 3]);
     }
 
     #[test]
