@@ -142,6 +142,7 @@ fn round_trip(family: i32, view: i32, allowed: bool) {
         ..Default::default()
     };
     prepare();
+    set_varnish_film_enabled(true);
     let start = std::time::Instant::now();
     while pass().is_none() {
         assert!(!failed() && start.elapsed().as_secs() < 30);
@@ -385,6 +386,7 @@ fn wet_same_list_publish_consumer_recorded_before_producer_submit() {
             let host = crate::host::host().unwrap();
             let device = &host.device;
             prepare();
+            set_varnish_film_enabled(true);
             let start_t = std::time::Instant::now();
             while pass().is_none() {
                 assert!(!failed() && start_t.elapsed().as_secs() < 30);
@@ -737,6 +739,7 @@ fn wet_submit_order(test: &str, pt: bool) {
             let host = crate::host::host().unwrap();
             let device = &host.device;
             prepare();
+            set_varnish_film_enabled(true);
             let start_t = std::time::Instant::now();
             while pass().is_none() {
                 assert!(start_t.elapsed() < std::time::Duration::from_secs(30));

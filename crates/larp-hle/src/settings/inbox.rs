@@ -605,6 +605,8 @@ pub(crate) enum DiagKey {
     RrGlassCut,
     RrWaterCut,
     RrExposureKnee,
+    RrWaterFilm,
+    RrVarnishFilm,
     RtaoHalfRes,
     PtBounceFullEstimator,
     PtRetireProbeResolve,
@@ -617,7 +619,7 @@ pub(crate) enum DiagKey {
 
 impl DiagKey {
     #[cfg(test)]
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 28] = [
         Self::ReloadPtShaders,
         Self::Counters,
         Self::Warp,
@@ -636,6 +638,8 @@ impl DiagKey {
         Self::RrGlassCut,
         Self::RrWaterCut,
         Self::RrExposureKnee,
+        Self::RrWaterFilm,
+        Self::RrVarnishFilm,
         Self::RtaoHalfRes,
         Self::PtBounceFullEstimator,
         Self::PtRetireProbeResolve,
@@ -666,6 +670,8 @@ impl DiagKey {
             Self::RrGlassCut => "diag.rr_glass_cut",
             Self::RrWaterCut => "diag.rr_water_cut",
             Self::RrExposureKnee => "diag.rr_exposure_knee",
+            Self::RrWaterFilm => "diag.rr_water_film",
+            Self::RrVarnishFilm => "diag.rr_varnish_film",
             Self::RtaoHalfRes => "diag.rtao_half_res",
             Self::PtBounceFullEstimator => "diag.pt_bounce_full_estimator",
             Self::PtRetireProbeResolve => "diag.pt_retire_probe_resolve",
@@ -699,6 +705,8 @@ impl DiagKey {
             "rr_glass_cut" => Some(Self::RrGlassCut),
             "rr_water_cut" => Some(Self::RrWaterCut),
             "rr_exposure_knee" => Some(Self::RrExposureKnee),
+            "rr_water_film" => Some(Self::RrWaterFilm),
+            "rr_varnish_film" => Some(Self::RrVarnishFilm),
             "rtao_half_res" => Some(Self::RtaoHalfRes),
             "pt_bounce_full_estimator" => Some(Self::PtBounceFullEstimator),
             "pt_retire_probe_resolve" => Some(Self::PtRetireProbeResolve),
@@ -1446,6 +1454,12 @@ fn apply_diag(diag: DiagKey, raw: &str, state: Option<&mut State>, expect: &mut 
         DiagKey::RrExposureKnee => apply_live_diag(
             key, raw, rrdecode::frontdoor::set_exposure_knee_enabled, rrdecode::frontdoor::exposure_knee_enabled,
         ),
+        DiagKey::RrWaterFilm => {
+            apply_live_diag(key, raw, rrdecode::set_water_film_enabled, rrdecode::water_film_enabled)
+        }
+        DiagKey::RrVarnishFilm => {
+            apply_live_diag(key, raw, rrdecode::set_varnish_film_enabled, rrdecode::varnish_film_enabled)
+        }
         DiagKey::RtaoHalfRes => {
             apply_live_diag(key, raw, larp_gpu::pt::set_rtao_half_res_enabled, larp_gpu::pt::rtao_half_res_enabled)
         }
@@ -4674,6 +4688,26 @@ bad_line_without_equals
                 boot.takes_now(KEY, value, value);
                 assert_eq!(rrdecode::frontdoor::exposure_knee_enabled(), value == "on");
                 assert!(!boot.reset_requested());
+            }
+        });
+    }
+
+    #[test]
+    fn the_films_start_off_and_change_without_a_reset() {
+        in_a_boot_of_its_own(|| {
+            let films: [(&str, fn() -> bool); 2] = [
+                ("diag.rr_water_film", rrdecode::water_film_enabled),
+                ("diag.rr_varnish_film", rrdecode::varnish_film_enabled),
+            ];
+            let mut boot = Boot::new("films");
+            for (key, enabled) in films {
+                assert!(!enabled());
+                boot.refuses(key, "perhaps");
+                for value in ["on", "off", "on"] {
+                    boot.takes_now(key, value, value);
+                    assert_eq!(enabled(), value == "on");
+                    assert!(!boot.reset_requested());
+                }
             }
         });
     }

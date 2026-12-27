@@ -45,7 +45,7 @@ cbuffer Constants : register(b0)
     uint height;
     // bit 0: hit distance snapshot bound; bit 1: depth inverted (1 near); bit 2: depth bound;
     // bits 3..4: hit filter mode (0 = bilateral3, 1 = nearest, 2 = legacy)
-    // bit 5: wet pair; 6: native metres; 7: PT metres; 8: GPU validity marker; 9: water film
+    // bit 5: wet pair; 6: native metres; 7: PT metres; 8: GPU validity marker; 9: water film; 10: varnish film
     uint flags;
     float near_plane;
     float far_plane;
@@ -138,7 +138,7 @@ float3 environment_brdf(float3 f0, float alpha, float n_dot_v)
 void apply_coat(int2 p, float3 view, inout float3 n, inout float rough, inout float3 specular)
 {
     uint kind = wet_kind(p);
-    if (kind < 2u || (kind == 3u && (flags & 512u) == 0u)) return;
+    if (kind < 2u || (flags & (kind == 3u ? 512u : 1024u)) == 0u) return;
     float4 coat = coat_in.Load(int3(p, 0));
     if (!all(isfinite(coat)) || any(coat < 0.0) || any(coat > 1.0)) return;
     float3 top = oct24(float4(0.0, coat.rgb));
@@ -543,9 +543,27 @@ fn build_wet(device: &ID3D12Device, strength: f32) -> Result<Pass, String> {
     build_compute(device, &code)
 }
 
-fn water_film() -> bool {
-    static ASKED: OnceLock<bool> = OnceLock::new();
-    *ASKED.get_or_init(|| matches!(std::env::var("LARP_RR_WATER_FILM").as_deref(), Ok("1" | "on")))
+static WATER_FILM: OnceLock<AtomicBool> = OnceLock::new();
+static VARNISH_FILM: OnceLock<AtomicBool> = OnceLock::new();
+
+fn film_switch(switch: &'static OnceLock<AtomicBool>, name: &str) -> &'static AtomicBool {
+    switch.get_or_init(|| AtomicBool::new(matches!(std::env::var(name).as_deref(), Ok("1" | "on"))))
+}
+
+pub fn water_film_enabled() -> bool {
+    film_switch(&WATER_FILM, "LARP_RR_WATER_FILM").load(Ordering::Relaxed)
+}
+
+pub fn set_water_film_enabled(on: bool) {
+    film_switch(&WATER_FILM, "LARP_RR_WATER_FILM").store(on, Ordering::Relaxed);
+}
+
+pub fn varnish_film_enabled() -> bool {
+    film_switch(&VARNISH_FILM, "LARP_RR_VARNISH_FILM").load(Ordering::Relaxed)
+}
+
+pub fn set_varnish_film_enabled(on: bool) {
+    film_switch(&VARNISH_FILM, "LARP_RR_VARNISH_FILM").store(on, Ordering::Relaxed);
 }
 
 fn wet_pass() -> Option<&'static Pass> {
@@ -1084,7 +1102,8 @@ fn record_inner(
         | (u32::from(has_hit && !extras.pt) << 6)
         | (u32::from(extras.pt && has_hit) << 7)
         | (u32::from(extras.capture.is_some() && !extras.pt) << 8)
-        | (u32::from(water_film()) << 9);
+        | (u32::from(water_film_enabled()) << 9)
+        | (u32::from(varnish_film_enabled()) << 10);
     let words = pack_constants(size, flags, planes, hit_size, camera);
     let outs = [
         &outputs.albedo,
@@ -2707,13 +2726,15 @@ mod tests {
     }
 
     #[test]
-    fn varnish_is_told_as_its_own_layer_and_water_as_the_ground_below_it_on_d3d12() {
-        coat_guides(32, [None, Some(0.04), None, None]);
+    fn varnish_and_water_are_told_as_the_ground_below_them_unless_asked_on_d3d12() {
+        coat_guides(32, [None; 4]);
+        coat_guides(32 | 1024, [None, Some(0.04), None, None]);
+        coat_guides(32 | 512, [None, None, Some(0.02), None]);
     }
 
     #[test]
     fn coat_guide_layers_dry_and_wet_and_rejects_nonfinite_texels_on_d3d12() {
-        coat_guides(32 | 512, [None, Some(0.04), Some(0.02), None]);
+        coat_guides(32 | 512 | 1024, [None, Some(0.04), Some(0.02), None]);
     }
 
     fn coat_guides(flags: u32, films: [Option<f32>; 4]) {
