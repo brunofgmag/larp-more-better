@@ -8,7 +8,7 @@ use larp_hle::rt_distant;
 use std::sync::{
     Mutex,
     atomic::{
-        AtomicBool, AtomicU64, AtomicUsize,
+        AtomicBool, AtomicU32, AtomicU64, AtomicUsize,
         Ordering::{Acquire, Relaxed, Release},
     },
 };
@@ -26,10 +26,16 @@ const PROGRAMS: [u64; 4] = [0xa1b2_0bc4_7e3c_9597, 0x1782_9ac7_1aab_4e8d, 0xe8c9
 const TILE_LIST_OF: [u32; 4] = [19, 18, 21, 20];
 const PASS_BYTES: usize = 24;
 
+const GROUPS_PER_TILE: usize = 0xd4;
+const QUARTER_RATE_GROUPS: f32 = 0.5;
+const FULL_RATE_GROUPS: f32 = 2.0;
+const CALLS_UNTIL_COUNTED: u32 = 8;
+
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static LOG: AtomicBool = AtomicBool::new(false);
 static LOGGED: Mutex<Option<(Verdict, Option<[u64; 4]>)>> = Mutex::new(None);
-static COUNTS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
+static COUNTS: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
+static TILE_GROUPS: TileGroups = TileGroups::new();
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Choice {
@@ -40,6 +46,8 @@ enum Choice {
     Off,
     Making,
     Failed,
+    Counting,
+    OtherGroups,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -85,6 +93,62 @@ fn choose(
         Choice::Off.into()
     } else {
         FULL_RATE_PASSES.map(request).into()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Groups {
+    per_tile: f32,
+    counted: u32,
+}
+
+impl Groups {
+    fn known(self) -> bool {
+        [QUARTER_RATE_GROUPS, FULL_RATE_GROUPS].contains(&self.per_tile)
+    }
+
+    fn after_a_call(self, full: bool) -> Self {
+        let raised = self.per_tile == FULL_RATE_GROUPS;
+        match (full, raised) {
+            _ if !self.known() => self,
+            (true, false) => Self { per_tile: FULL_RATE_GROUPS, counted: 0 },
+            (true, true) => Self { counted: (self.counted + 1).min(CALLS_UNTIL_COUNTED), ..self },
+            (false, true) if self.counted > 0 => Self { counted: self.counted - 1, ..self },
+            (false, _) => Self { per_tile: QUARTER_RATE_GROUPS, counted: 0 },
+        }
+    }
+
+    fn cover_every_tile(self) -> bool {
+        self.per_tile == FULL_RATE_GROUPS && self.counted >= CALLS_UNTIL_COUNTED
+    }
+}
+
+struct TileGroups {
+    counted: AtomicU32,
+    raised: AtomicBool,
+}
+
+impl TileGroups {
+    const fn new() -> Self {
+        Self { counted: AtomicU32::new(0), raised: AtomicBool::new(false) }
+    }
+
+    unsafe fn follow(&self, lists: usize, full: bool) -> Choice {
+        let at = (lists + GROUPS_PER_TILE) as *mut f32;
+        let before = Groups { per_tile: unsafe { at.read_volatile() }, counted: self.counted.load(Relaxed) };
+        let after = before.after_a_call(full);
+        if after.per_tile != before.per_tile {
+            unsafe { at.write_volatile(after.per_tile) };
+        }
+        self.counted.store(after.counted, Relaxed);
+        self.raised.store(after.per_tile == FULL_RATE_GROUPS, Relaxed);
+        if !before.known() {
+            Choice::OtherGroups
+        } else if after.cover_every_tile() {
+            Choice::Full
+        } else {
+            Choice::Counting
+        }
     }
 }
 
@@ -155,10 +219,11 @@ unsafe extern "system" fn chosen(mode: i32, distant: *mut u8) -> u32 {
         let original: unsafe extern "system" fn(i32, *mut u8) -> u32 = std::mem::transmute(base + CHOOSE);
         let variant = original(mode, distant);
         let (full, logs) = (rt_distant::is_full(), LOG.load(Relaxed));
-        if !full && !logs {
+        if !full && !logs && !TILE_GROUPS.raised.load(Relaxed) {
             return variant;
         }
-        let tiled = tiled(read(base + TILE_LISTS));
+        let lists = read(base + TILE_LISTS);
+        let tiled = tiled(lists);
         let pipelines =
             if mode == QUARTER_RATE && tiled { pipelines(read(base + MANAGER), mode) } else { None };
         let programs = pipelines.and_then(|found| {
@@ -168,7 +233,13 @@ unsafe extern "system" fn chosen(mode: i32, distant: *mut u8) -> u32 {
         let request = |pass: usize| {
             pipelines.map_or(PipelineState::Failed, |found| larp_gpu::pipeline::request_distant_pipeline(found[pass]))
         };
-        let verdict = choose(mode, variant, tiled, programs, full, request);
+        let mut verdict = choose(mode, variant, tiled, programs, full, request);
+        if tiled {
+            let groups = TILE_GROUPS.follow(lists, verdict.choice == Choice::Full);
+            if verdict.choice == Choice::Full {
+                verdict.choice = groups;
+            }
+        }
         COUNTS[verdict.choice as usize].fetch_add(1, Relaxed);
         if verdict.pipelines.is_some() || logs && mode == QUARTER_RATE {
             log(verdict, programs);
@@ -178,13 +249,14 @@ unsafe extern "system" fn chosen(mode: i32, distant: *mut u8) -> u32 {
 }
 
 fn report_exit() {
-    let counts: [u64; 7] = std::array::from_fn(|i| COUNTS[i].load(Relaxed));
-    if counts == [0; 7] {
+    let counts: [u64; 9] = std::array::from_fn(|i| COUNTS[i].load(Relaxed));
+    if counts == [0; 9] {
         return;
     }
-    let [full, not_quarter_rate, not_tiled, other_programs, off, making, failed] = counts;
+    let [full, not_quarter_rate, not_tiled, other_programs, off, making, failed, counting, other_groups] = counts;
     tracing::info!(
-        full, making, failed, off, not_quarter_rate, not_tiled, other_programs, "distant shadow traces"
+        full, making, failed, off, not_quarter_rate, not_tiled, other_programs, counting, other_groups,
+        "distant shadow traces"
     );
 }
 
@@ -237,6 +309,75 @@ mod tests {
         BASE.store(0, Release);
         assert_eq!(ASKED.load(Relaxed), 4);
         assert!(COUNTS.iter().all(|count| count.load(Relaxed) == 0), "the title's pipelines are not looked up");
+    }
+
+    fn groups_over(calls: &[bool]) -> Vec<(f32, bool)> {
+        let mut groups = Groups { per_tile: QUARTER_RATE_GROUPS, counted: 0 };
+        calls
+            .iter()
+            .map(|&full| {
+                groups = groups.after_a_call(full);
+                (groups.per_tile, full && groups.cover_every_tile())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_full_rate_waits_until_the_title_counts_two_groups_for_every_tile() {
+        let wait = CALLS_UNTIL_COUNTED as usize;
+        let seen = groups_over(&vec![true; wait + 3]);
+        assert!(seen.iter().all(|call| call.0 == FULL_RATE_GROUPS));
+        assert_eq!(seen.iter().position(|call| call.1), Some(wait));
+        assert!(seen[wait..].iter().all(|call| call.1));
+    }
+
+    #[test]
+    fn the_groups_go_back_only_after_the_last_full_trace_is_done() {
+        let wait = CALLS_UNTIL_COUNTED as usize;
+        let calls = [vec![true; wait + 1], vec![false; wait + 2]].concat();
+        let after = &groups_over(&calls)[wait + 1..];
+        assert!(after.iter().all(|call| !call.1));
+        assert!(after[..wait].iter().all(|call| call.0 == FULL_RATE_GROUPS));
+        assert!(after[wait..].iter().all(|call| call.0 == QUARTER_RATE_GROUPS));
+    }
+
+    #[test]
+    fn a_rebuilt_tile_list_is_counted_again_before_the_full_rate_returns() {
+        let settled = Groups { per_tile: QUARTER_RATE_GROUPS, counted: CALLS_UNTIL_COUNTED };
+        let again = settled.after_a_call(true);
+        assert_eq!(again, Groups { per_tile: FULL_RATE_GROUPS, counted: 0 });
+        assert!(!again.cover_every_tile());
+    }
+
+    #[test]
+    fn unknown_group_counts_are_left_alone() {
+        let odd = Groups { per_tile: 1.0, counted: 3 };
+        for full in [false, true] {
+            assert_eq!(odd.after_a_call(full), odd);
+        }
+        assert!(!odd.cover_every_tile());
+    }
+
+    #[test]
+    fn the_title_s_count_is_read_and_written_in_its_own_tile_list() {
+        let mut lists = Memory::new();
+        let groups = TileGroups::new();
+        lists.put(GROUPS_PER_TILE, QUARTER_RATE_GROUPS);
+        let held = |lists: &Memory| unsafe { read::<f32>(lists.at() + GROUPS_PER_TILE) };
+        for _ in 0..CALLS_UNTIL_COUNTED {
+            assert_eq!(unsafe { groups.follow(lists.at(), true) }, Choice::Counting);
+            assert_eq!(held(&lists), FULL_RATE_GROUPS);
+        }
+        assert_eq!(unsafe { groups.follow(lists.at(), true) }, Choice::Full);
+        for _ in 0..=CALLS_UNTIL_COUNTED {
+            assert!(groups.raised.load(Relaxed));
+            unsafe { groups.follow(lists.at(), false) };
+        }
+        assert_eq!(held(&lists), QUARTER_RATE_GROUPS);
+        assert!(!groups.raised.load(Relaxed));
+        lists.put(GROUPS_PER_TILE, 1.0f32);
+        assert_eq!(unsafe { groups.follow(lists.at(), true) }, Choice::OtherGroups);
+        assert_eq!(held(&lists), 1.0);
     }
 
     const READY: fn(usize) -> PipelineState = |_| PipelineState::Ready;
