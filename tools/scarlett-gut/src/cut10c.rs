@@ -327,7 +327,7 @@ mod tests {
         assert_eq!(payload.len(), 525496);
         assert_eq!(&payload[..8], b"NVIBC001");
         assert_eq!(symbols["alias_table"], 1216);
-        assert_eq!(symbols.len(), 36);
+        assert_eq!(symbols.len(), 37);
         let mut sites = std::collections::BTreeSet::from([0x55ff285]);
         let mut hal = std::collections::BTreeSet::new();
         let mut bodies = 0;

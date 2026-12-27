@@ -412,7 +412,7 @@ struct Pins {
     bink: Pin,
 }
 
-const HAL_SHA: &str = "66b97a85d0c9a94ba7425bc1725d70452f388ab5f7b114b9e2599e7c243782bb";
+const HAL_SHA: &str = "b2480db11117ab9ead0f2bf0dd20bd173c4132fbc6397b8690063ded91aaacd0";
 static CURRENT_PINS: Pins = Pins {
     readonly: Pin {
         bake_thunks: "5c83781aaea81cde93fb261321f08404ae5c058c8c1a3c062dac470977c904bd",
@@ -426,7 +426,7 @@ static CURRENT_PINS: Pins = Pins {
     },
     bink: Pin {
         bake_thunks: "5c32838515759c80ad1c0df765c097d4bbea008ef4e2ebb15a1250677048edb7",
-        keep_index0: "4c84b798d380060bcdb57ef6c9a380d487873bcad927cfad85de206943548079",
+        keep_index0: "5cf971a050cfa667f897fb87c4753e32f47548cdd05f45ddeadfb153d9ef0f09",
         hal: HAL_SHA,
     },
 };
