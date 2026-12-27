@@ -1488,6 +1488,26 @@ void read_tile(uint2 group, uint thread, float e) {
     }
 }
 
+static const uint NEAR_SIDE = 12u;
+
+void read_near(uint2 group, uint thread, float e) {
+    int2 base = int2(group) * 8 - 2;
+    [loop] for (uint at = thread; at < NEAR_SIDE * NEAR_SIDE; at += 64u) {
+        int2 place = int2(at % NEAR_SIDE, at / NEAR_SIDE);
+        int2 cell = base + place;
+        float2 seen = float2(0.0, -1.0);
+        [branch] if (all(cell >= 0) && all(cell < int2(grid))) {
+            uint word = owners[cell];
+            float3 rgb = radiance[cell];
+            if (word != 0xffffffffu && (word & 0x20000000u) == 0u && all(isfinite(rgb))) {
+                float light = e * max(dot(rgb, LUMINANCE), 0.0);
+                seen = float2(light / (1.0 + light), 0.0);
+            }
+        }
+        tile_seen[uint(place.y + REACH - 2) * TILE + uint(place.x + REACH - 2)] = seen;
+    }
+}
+
 float surface_level(uint2 at) {
     uint own = at.y * TILE + at.x;
     float roughness = tile_seen[own].y;
@@ -1516,6 +1536,10 @@ float glare_scale(float e) {
     return isfinite(scale) && scale > 0.0 ? scale : e;
 }
 
+float over_rough(float rough) {
+    return saturate((rough - POLISHED) / (ROUGH - POLISHED));
+}
+
 float3 at_its_surface_level(uint2 thread, float3 rgb, float e) {
     uint2 at = thread + uint(REACH);
     float2 own = tile_seen[at.y * TILE + at.x];
@@ -1536,7 +1560,7 @@ float3 at_its_surface_level(uint2 thread, float3 rgb, float e) {
         alone *= held;
         level *= held;
     }
-    float share = saturate((own.y - POLISHED) / (ROUGH - POLISHED));
+    float share = over_rough(own.y);
     if (share > 0.0) level = lerp(level, surface_level(at), share);
     return alone / max(1.0 - level, 1e-4);
 }
@@ -1768,10 +1792,6 @@ float3 unpack_rgb(uint word) {
     return float3(word & 511u, (word >> 9u) & 511u, (word >> 18u) & 511u) * exp2(float(word >> 27u) - 24.0);
 }
 
-float settled_share(float rough, float held) {
-    return saturate((rough - POLISHED) / (ROUGH - POLISHED)) * saturate(1.0 - 2.0 * held);
-}
-
 static const float RARE_LIT = 0.2;
 static const float WIDE_LIT = 0.35;
 
@@ -1797,8 +1817,8 @@ float above_the_wall(float level) {
     return max(ABOVE_THE_WALL * level, level + 0.005);
 }
 
-float3 steady_reserve(int2 p, uint2 group, float e) {
-    float3 kept = reserve_around(p, e);
+float3 steady_reserve(int2 p, uint2 group, float e, out float3 kept) {
+    kept = reserve_around(p, e);
     float own = level_of(kept, e);
     uint flags = scene_stencil[p].y;
     float3 normal = shown_surface(p).xyz;
@@ -1831,8 +1851,13 @@ float3 steady_reserve(int2 p, uint2 group, float e) {
 void resolve(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID, uint index : SV_GroupIndex) {
     bool by_surface = stride == 1u && (options & 4u) != 0u;
     float shown = exposure[uint2(0,0)];
-    [branch] if (by_surface) read_tile(group.xy, index, isfinite(shown) && shown > 0.0 ? glare_scale(shown) : 0.0);
-    [branch] if ((options & 8u) != 0u) read_wide(group.xy, index, isfinite(shown) && shown > 0.0 ? glare_scale(shown) : 0.0);
+    bool settled = (options & 128u) != 0u;
+    float level = isfinite(shown) && shown > 0.0 ? glare_scale(shown) : 0.0;
+    [branch] if (by_surface) {
+        [branch] if (settled) read_near(group.xy, index, level);
+        else read_tile(group.xy, index, level);
+    }
+    [branch] if ((options & 8u) != 0u) read_wide(group.xy, index, level);
     GroupMemoryBarrierWithGroupSync();
     uint2 p = id.xy;
     if (any(p >= size)) return;
@@ -1845,7 +1870,20 @@ void resolve(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 thr
     Ray ray = direct;
     // GI and sky keep both histories. The capture row and mirror are
     // independent of ownership, even at an untraced dispatch origin.
-    [branch] if (traced) {
+    float held = 0.0;
+    float3 reserved = 0.0;
+    float3 dimmed = 0.0;
+    [branch] if (traced && level > 0.0 && (options & 8u) != 0u) {
+        held = reserve_share(int2(p));
+        [branch] if (held > 0.0) {
+            float3 whole;
+            reserved = steady_reserve(int2(p), group.xy, level, whole);
+            dimmed = held * (whole - reserved);
+        }
+    }
+    float calm = traced && settled ? over_rough(shown_surface(int2(p)).w) : 0.0;
+    float3 settled_light = settled ? max(unpack_rgb(current[p]) - dimmed, 0.0) : 0.0;
+    [branch] if (traced && calm < 1.0) {
         float e = exposure[uint2(0,0)];
         bool found = false;
         [branch] if (isfinite(e) && e > 0.0) {
@@ -1864,27 +1902,19 @@ void resolve(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 thr
                 if (!found) found = reconstruct(int2(p), int2(q), site, false, true, glare, ray, matched);
             }
         }
-        bool settled = (options & 128u) != 0u;
-        float held = 0.0;
-        [branch] if (found && (options & 8u) != 0u) {
-            held = reserve_share(int2(p));
-            [branch] if (held > 0.0) ray.rgb = lerp(ray.rgb, steady_reserve(int2(p), group.xy, glare_scale(e)), held);
-        }
+        ray.rgb = lerp(ray.rgb, reserved, held);
         [branch] if (found) {
             float3 light = (options & 2u) != 0u ? ray.rgb : knee(ray.rgb, e);
-            float calm = settled ? settled_share(shown_surface(int2(p)).w, held) : 0.0;
-            [branch] if (calm > 0.0) {
-                float glare = glare_scale(e);
-                light = untone(lerp(tone(light, glare), tone(unpack_rgb(current[p]), glare), calm), glare);
-            }
-            [branch] if (calm < 1.0) current[p] = pack_rgb(light);
+            if (calm > 0.0) light = untone(lerp(tone(light, level), tone(settled_light, level), calm), level);
+            current[p] = pack_rgb(light);
         } else {
-            [branch] if (!settled) current[p] = previous[p];
+            current[p] = settled ? pack_rgb(settled_light) : previous[p];
             ray = (Ray)0;
             // The third private texel accumulates only history fallbacks.
             if (size.x > 2u) InterlockedAdd(metres[uint2(2, size.y)], 1u);
         }
     }
+    [branch] if (calm >= 1.0 && any(dimmed > 0.0)) current[p] = pack_rgb(settled_light);
     metres[p] = asuint(traced && (guided || owned) ? ray.metres : 0.0);
     if (all(p == 0u)) {
         metres[uint2(0, size.y)] = asuint(guided ? 1.0 : float(stride));
@@ -2023,6 +2053,7 @@ const FRAME_ON_CARD: u32 = 32;
 const SCALES_ON_CARD: u32 = 64;
 const SETTLED: u32 = 128;
 const FIXED_WORDS: usize = 20;
+#[cfg(test)]
 const TURN_WORD: usize = SCALES_WORD - 1;
 const SCALES_WORD: usize = FIXED_WORDS + 1;
 const CURVES_WORD: usize = FIXED_WORDS + 4;
@@ -4744,6 +4775,7 @@ void test_guard() {
         rim: f32,
         glow: f32,
         turn: u32,
+        settled: f32,
     }
 
     fn resolve_lit<const W: usize, const H: usize>(
@@ -4896,7 +4928,8 @@ void test_guard() {
                     let plane = RESOLVE_READS + i - 1;
                     for y in 0..H {
                         let row = mapped.cast::<u8>().add(plane * PLANE + y * PITCH);
-                        row.cast::<[u32; W]>().write([SENTINELS[i - 1]; W]);
+                        let settled = reserve.filter(|reserve| i == 1 && reserve.settled > 0.0);
+                        row.cast::<[u32; W]>().write([settled.map_or(SENTINELS[i - 1], |reserve| pack([reserve.settled; 3])); W]);
                     }
                     before = D3D12_RESOURCE_STATE_COPY_DEST;
                     list.ResourceBarrier(&[crate::host::transition(texture, READ, before)]);
@@ -5430,24 +5463,27 @@ void test_guard() {
         assert!(near(none, 0.8) && near(half, 0.5) && near(whole, 0.2), "{none} {half} {whole}");
     }
 
-    fn over_the_settled_light(normal: [u8; 4], share: f32) -> u32 {
+    fn over_the_settled_light(normal: [u8; 4], reserve: Reserve) -> u32 {
         let cells = evenly_lit(|_, _| 0.8, normal);
         let options = resolve_options(true, true) | BY_SURFACE | MIXED | SETTLED;
-        let reserve = Reserve { light: [0.2; 3], share, ..Default::default() };
-        resolve_lit(cells, 1, own_ray(cells), 1.0, options, Some([[1; 16]; 12]), 0.001, Some(reserve)).rgb[6][8]
+        resolve_lit(cells, 1, own_ray(cells), 1.0, options, Some([[1; 16]; 12]), 0.001, Some(reserve)).rgb[6][RIM_AT]
     }
 
     #[test]
-    fn rough_metal_keeps_the_settled_reflection_and_a_mirror_shows_its_own_ray_on_d3d12() {
-        assert_eq!(over_the_settled_light(UP, 0.0), SENTINELS[0]);
-        let mirror = unpack(over_the_settled_light(POLISHED, 0.0))[1];
+    fn a_rough_surface_keeps_the_settled_reflection_and_a_mirror_shows_its_own_ray_on_d3d12() {
+        for share in [0.0, 0.5] {
+            let reserve = Reserve { light: [0.2; 3], share, settled: 0.6, ..Default::default() };
+            assert_eq!(over_the_settled_light(UP, reserve), pack([0.6; 3]), "share {share}");
+        }
+        let mirror = unpack(over_the_settled_light(POLISHED, Reserve { light: [0.2; 3], settled: 0.3, ..Default::default() }))[1];
         assert!((mirror - 0.8).abs() < 0.03, "{mirror}");
     }
 
     #[test]
-    fn a_wall_lit_by_the_reserve_light_ignores_the_settled_reflection_on_d3d12() {
-        let wall = unpack(over_the_settled_light(UP, 0.5))[1];
-        assert!((wall - 0.5).abs() < 0.03, "{wall}");
+    fn a_rim_the_title_settled_loses_what_stands_above_its_wall_on_d3d12() {
+        let rim = Reserve { light: [0.2; 3], share: 1.0, rim: 5.0, settled: 0.64, ..Default::default() };
+        let light = unpack(over_the_settled_light(UP, rim))[1];
+        assert!((0.1..0.35).contains(&light), "{light}");
     }
 
     #[test]
