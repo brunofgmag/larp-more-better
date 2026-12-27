@@ -156,6 +156,7 @@ pub const SWITCHES: &[&str] = &[
     "LARP_WAVE_SCALAR_TESTS",
     "LARP_WIDE_JOINS_ANY_GROUP",
     "LARP_WRITE_ONLY_LDS_STRIP",
+    "LARP_LEAF_PATTERN_TURNS",
 ];
 
 const TYPED_SWITCHES: &[&str] = &[
@@ -223,7 +224,7 @@ fn normalize_switch_value(name: &str, raw_os: std::ffi::OsString, opt_active: &s
             matches!(trimmed, "0" | "off" | "false" | "no").then(|| b"0".to_vec())
         }
         // Default-ON switches with case-insensitive `parse_bool_env` / `static_sampler_root_from`.
-        "LARP_CS_S23_SINGLE_BANK" | "LARP_CS_SINGLE_ROOT" | "LARP_GFX_STATIC_SAMPLER_ROOT" => {
+        "LARP_CS_S23_SINGLE_BANK" | "LARP_CS_SINGLE_ROOT" | "LARP_GFX_STATIC_SAMPLER_ROOT" | "LARP_LEAF_PATTERN_TURNS" => {
             matches!(trimmed.to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")
                 .then(|| b"0".to_vec())
         }

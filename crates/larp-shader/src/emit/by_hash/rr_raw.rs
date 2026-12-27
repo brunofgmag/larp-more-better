@@ -17,6 +17,7 @@ pub(in crate::emit) const WALKS: u16 = 1;
 pub(in crate::emit) const MEANS: u16 = 2;
 pub(in crate::emit) const MIXES: u16 = 4;
 pub(in crate::emit) const SETTLES: u16 = 8;
+pub(in crate::emit) const TURNS: u16 = 16;
 pub(in crate::emit) const LIGHT_IN_TIME: u64 = 0x34fb_51b8_a031_2e82;
 
 #[derive(Clone, Copy)]
@@ -100,6 +101,76 @@ pub(in crate::emit) static REPEATED_DRAWS: [(u64, usize); 19] = [
 
 pub(in crate::emit) fn repeated_draw(hash: u64) -> Option<usize> {
     REPEATED_DRAWS.iter().find(|draw| draw.0 == hash).map(|draw| draw.1)
+}
+
+pub(in crate::emit) static LEAF_PATTERNS: [(u64, usize); 54] = [
+    (0x124e_6552_2054_ae7a, 0x6a4),
+    (0x12d3_eec7_a679_9464, 0x720),
+    (0x15a9_fb25_edff_aa51, 0xa1c),
+    (0x18ab_551e_9fb6_568d, 0xd90),
+    (0x19e7_72d8_58b4_a688, 0xc70),
+    (0x1b1a_663b_ba39_b53a, 0x6a4),
+    (0x22c2_59d5_a0f4_897d, 0xd90),
+    (0x299e_6a81_6971_632e, 0xb08),
+    (0x2b8c_2800_f436_21d9, 0xd90),
+    (0x2d3b_1c4e_36c5_31c8, 0x5c8),
+    (0x308e_ca81_47ac_13e8, 0xc30),
+    (0x35ac_0532_6ede_1019, 0xc30),
+    (0x3dc9_2688_d60c_8ebd, 0xc70),
+    (0x3dd3_2467_9c10_2356, 0xb80),
+    (0x4357_3620_76b9_55db, 0xa28),
+    (0x47ba_f2fb_bcf5_889a, 0xc70),
+    (0x488b_335d_556e_f168, 0x14f0),
+    (0x489d_d4da_b46b_5969, 0xfc),
+    (0x4c4e_07f1_1423_456f, 0x530),
+    (0x51eb_dc97_8564_eb15, 0xb08),
+    (0x54dc_9548_c4be_099f, 0x7d0),
+    (0x55ff_3249_33d1_9664, 0xb08),
+    (0x5624_7687_72c4_3810, 0x530),
+    (0x59b1_ba49_4f18_c894, 0xce0),
+    (0x5a50_3d41_8a1b_63b6, 0xc70),
+    (0x5e1e_b032_8d01_2f44, 0x7d0),
+    (0x5e79_9366_a2ad_eccf, 0xb08),
+    (0x64ea_0f34_28db_6a24, 0xc70),
+    (0x6539_386a_badf_88c7, 0xc70),
+    (0x659f_e9ca_e59d_bd88, 0xb78),
+    (0x7115_e46a_79c7_8f98, 0x9ac),
+    (0x7b3c_23f2_afa5_d9fd, 0x8e0),
+    (0x85ad_487b_bb43_2c90, 0xbf0),
+    (0x8656_aa60_01e1_a34e, 0x720),
+    (0x8b80_bb84_637f_9118, 0x1610),
+    (0x8ec6_5a49_1168_a569, 0x560),
+    (0x954d_b251_8c90_1f7e, 0xfc),
+    (0x9f6c_b640_bd03_4080, 0xbe4),
+    (0xa7f5_165c_3ec2_e75b, 0x654),
+    (0xafbd_83c8_d3eb_99c3, 0x9b8),
+    (0xb281_8638_9b5b_9353, 0x560),
+    (0xb8ca_32a6_899b_87fb, 0xcf4),
+    (0xbe80_b557_f82d_a875, 0xc30),
+    (0xbf63_784e_39c0_443b, 0x620),
+    (0xc285_e7ce_0255_94ed, 0xd90),
+    (0xc9a5_1377_925b_5b87, 0xd90),
+    (0xcae8_e4cc_bf97_3af7, 0xc30),
+    (0xd3bf_7d8d_c468_a3d7, 0x14f0),
+    (0xe25e_167a_2d6b_6450, 0xd90),
+    (0xee16_4cc7_cdb9_b7eb, 0x654),
+    (0xf090_5e31_ccf4_0d8e, 0x1610),
+    (0xf0e5_5943_500b_13be, 0x620),
+    (0xf0fc_6436_f933_acaa, 0x8e0),
+    (0xf1cd_7ea4_a363_7815, 0x5bc),
+];
+
+pub(in crate::emit) fn leaf_pattern(hash: u64) -> Option<usize> {
+    LEAF_PATTERNS.binary_search_by_key(&hash, |leaf| leaf.0).ok().map(|at| LEAF_PATTERNS[at].1)
+}
+
+fn turns_asked() -> bool {
+    #[cfg(test)]
+    if let Some(asked) = TURNS_ASKED.get() {
+        return asked;
+    }
+    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| kept_on(std::env::var("LARP_LEAF_PATTERN_TURNS").ok().as_deref()))
 }
 
 #[derive(Clone, Copy)]
@@ -253,6 +324,7 @@ thread_local! {
     pub(in crate::emit) static MEANS_ASKED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     pub(in crate::emit) static MIXES_ASKED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     pub(in crate::emit) static SETTLES_ASKED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    pub(in crate::emit) static TURNS_ASKED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 fn light(hash: u64) -> u16 {
@@ -263,7 +335,8 @@ fn light(hash: u64) -> u16 {
     let mixes = reserve(hash).is_some() || averaged(hash).is_some();
     let mixes = if mixes && mixes_asked() { MIXES } else { 0 };
     let settles = if averaged(hash).is_some() && settles_asked() { SETTLES } else { 0 };
-    walks | means | mixes | settles
+    let turns = if leaf_pattern(hash).is_some() && turns_asked() { TURNS } else { 0 };
+    walks | means | mixes | settles | turns
 }
 
 thread_local! {
@@ -440,6 +513,22 @@ mod tests {
         }
         for (pass, turn) in Cones::TURNS.iter().enumerate() {
             assert_eq!(turn[0], 64.0 * (pass + 1) as f32);
+        }
+    }
+
+    #[test]
+    fn only_the_leaves_turn_their_pattern() {
+        assert!(LEAF_PATTERNS.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        for asked in [false, true] {
+            crate::with_translation_setting(&TURNS_ASKED, Some(asked), || {
+                for (hash, _) in LEAF_PATTERNS {
+                    assert_eq!(scoped_rr_raw(hash), asked.then_some(RrRaw { keep: TURNS }), "{hash:016x}");
+                    assert_eq!(keyed(hash), asked, "{hash:016x}");
+                }
+                for hash in RR_RAW.into_iter().chain([LIGHT_IN_TIME, PROBE_PLACES]).chain(REPEATED_DRAWS.map(|draw| draw.0)) {
+                    assert_eq!(scoped_rr_raw(hash).map_or(0, |raw| raw.keep) & TURNS, 0, "{hash:016x}");
+                }
+            });
         }
     }
 

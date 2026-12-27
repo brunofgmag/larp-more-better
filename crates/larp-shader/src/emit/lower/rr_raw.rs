@@ -132,6 +132,10 @@ impl Sites {
         self.hash != CULL && !self.hashed() && self.keep & SETTLES != 0
     }
 
+    fn turns(&self) -> bool {
+        self.hash != CULL && !self.hashed() && self.keep & TURNS != 0
+    }
+
     pub(super) fn verify(&self) -> Result<(), Stop> {
         #[cfg(test)]
         if !RESTORE.get().is_empty() && self.seen == 0 {
@@ -152,6 +156,7 @@ impl Sites {
                 };
                 drawn | meant | u8::from(self.mixes())
             }
+            _ if self.turns() => 1,
             _ => 0,
         };
         if self.seen != expected {
@@ -455,6 +460,23 @@ impl Lower<'_> {
         Ok(moved_draw(&mut RayWords(self), r, shift))
     }
 
+    fn raw_turn(&mut self, inst: &Inst, r: V) -> Result<V, Why> {
+        const PHASES: u32 = 24;
+        const WHOLE_CYCLE: u32 = 576;
+        if inst.name() != "v_add_nc_u32" {
+            return Err("leaf pattern counter");
+        }
+        let seed = self.host_word(RootType::Other(USER_SUN_SEED), 0, 0);
+        self.raw.seen |= 1;
+        let c = self.cur;
+        let m = &mut self.s.m;
+        let (phases, whole) = (m.i32(PHASES), m.i32(WHOLE_CYCLE));
+        let slip = m.bin(c, Bin::UDiv, seed, phases);
+        let turn = m.bin(c, Bin::Add, seed, slip);
+        let turn = m.bin(c, Bin::URem, turn, whole);
+        Ok(m.bin(c, Bin::Add, r, turn))
+    }
+
     fn raw_constant(&mut self, at: usize, byte: i32) -> Result<V, Why> {
         let (b, i, mut load) = self
             .x
@@ -487,6 +509,9 @@ impl Lower<'_> {
         }
         if self.raw.walks() && repeated_draw(self.raw.hash) == Some(inst.machine.offset) {
             return self.raw_draw(inst, r);
+        }
+        if self.raw.turns() && leaf_pattern(self.raw.hash) == Some(inst.machine.offset) {
+            return self.raw_turn(inst, r);
         }
         if self.raw.hashed() || self.raw.hash != OPAQUE
             || inst.machine.offset != 0x1930 || inst.name() != "v_and_or_b32"
