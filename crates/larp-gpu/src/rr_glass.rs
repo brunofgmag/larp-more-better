@@ -16,13 +16,21 @@ struct Kept {
     frame: AtomicU64,
 }
 
-pub(crate) fn wanted() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var("LARP_RR_GLASS_GUIDES").ok().as_deref().is_none_or(|value| {
+fn switch() -> &'static AtomicBool {
+    static ON: OnceLock<AtomicBool> = OnceLock::new();
+    ON.get_or_init(|| {
+        AtomicBool::new(std::env::var("LARP_RR_GLASS_GUIDES").ok().as_deref().is_none_or(|value| {
             !matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")
-        })
+        }))
     })
+}
+
+pub(crate) fn wanted() -> bool {
+    switch().load(Relaxed)
+}
+
+pub(super) fn want(on: bool) {
+    switch().store(on, Relaxed);
 }
 
 pub(crate) fn note_surface(id: usize) {

@@ -34,6 +34,14 @@ pub fn set_exposure_knee_enabled(on: bool) {
     exposure_knee_switch().store(on, Relaxed);
 }
 
+pub fn glass_guides_enabled() -> bool {
+    glass::wanted()
+}
+
+pub fn set_glass_guides_enabled(on: bool) {
+    glass::want(on);
+}
+
 fn resolve_options(guided: bool, exposure_knee: bool) -> u32 {
     (u32::from(guided) * GUIDED) | (u32::from(!exposure_knee) * SKIP_KNEE)
 }
