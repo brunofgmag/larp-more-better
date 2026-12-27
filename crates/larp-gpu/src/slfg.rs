@@ -2270,6 +2270,14 @@ pub(crate) fn tag_on_list(
         interface_inputs(hudless.is_some(), crate::hudless::presented_ui(shown, size), coverage);
     let ui_fmt = ui_capture.as_ref().map(|(_, _, fmt)| *fmt);
     let mut inputs = crate::dlssfg::for_streamline(takes_inputs(asked_now, frame));
+    let picture_extent = picture_in(crate::planes::aspect_viewport(size), size);
+    let picture = hudless.as_deref().map(|color| {
+        crate::dlssfg::guides::Picture::within(color, crate::hudless::COPY_REST, picture_extent, size)
+    });
+    let reset_history = state.force_reset || NEEDS_REARM.load(Acquire);
+    if let Some(guides) = inputs.as_mut().and_then(|f| f.prepare_guides(copy.list(), picture, reset_history)) {
+        copy.hold(Box::new(guides));
+    }
     let formats = normalize_dlssg_formats(
         shown_format,
         inputs.as_ref().map(|f| f.vectors_format),
@@ -2316,7 +2324,6 @@ pub(crate) fn tag_on_list(
         });
     };
     let viewport = abi::ViewportHandle::new(VIEWPORT_FG);
-    let picture_extent = picture_in(crate::planes::aspect_viewport(size), size);
     let full_extent = abi::Extent::sized(size);
     let letterboxed = picture_extent != full_extent;
     let sizes = inputs.as_ref().map(|f| FrameSizes {

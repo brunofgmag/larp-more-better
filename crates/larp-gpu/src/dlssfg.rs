@@ -88,7 +88,7 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_NONE,
     D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
     D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET,
-    D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATES, ID3D12CommandAllocator, ID3D12CommandList, ID3D12Fence,
+    D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATES, ID3D12CommandAllocator, ID3D12CommandList, ID3D12Device, ID3D12Fence,
     ID3D12GraphicsCommandList, ID3D12Resource,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
@@ -102,6 +102,10 @@ use crate::dlss::{Map, Params, init_result_text, result_text, succeeded};
 use crate::framewarp;
 use crate::host::{Host, HostList, transition};
 use crate::object::This;
+
+pub(crate) mod guides;
+
+static GUIDES: Mutex<guides::Slot> = Mutex::new(guides::Slot::EMPTY);
 
 /// `NVSDK_NGX_Feature_FrameGeneration`.
 const NGX_FEATURE_FRAME_GENERATION: i32 = 11;
@@ -1241,7 +1245,11 @@ fn trim_copies<T: Send + 'static>(
 /// Lazily trims idle `COPIES` textures (retiring them cleanly off-lock via
 /// `host::retire`) whenever FG stays off and no shared consumer wants inputs.
 pub(crate) fn clean_idle_inputs() {
-    if generated_each() != 0 || native_armed() || shared_inputs() || asked() != 0 {
+    let generation_off = generated_each() == 0 && !native_armed() && asked() == 0;
+    if generation_off {
+        *held(&GUIDES) = guides::Slot::EMPTY;
+    }
+    if !generation_off || shared_inputs() {
         return;
     }
     if CAPTURE_DIRTY.load(Acquire) {
@@ -3502,6 +3510,41 @@ struct Evaluation<'a> {
     hudless: Option<&'a ID3D12Resource>,
     /// Optional verified straight-alpha SDR UI plane (`LARP_FG_UI_ALPHA=1`).
     ui: Option<&'a ID3D12Resource>,
+    guides: Option<&'a guides::Prepared>,
+}
+
+fn motion_in_pixels(vectors_scale: [f32; 2], vectors_size: [u32; 2]) -> [f32; 2] {
+    [0, 1].map(|i| if vectors_scale[i] == 0.0 { vectors_size[i] as f32 } else { vectors_scale[i] })
+}
+
+fn name_scene(map: &Map, copies: &InputCopies, guides: Option<&guides::Prepared>) {
+    let (depth, vectors) =
+        guides.map_or((&copies.depth, &copies.vectors), |guides| (guides.depth(), guides.vectors()));
+    map.set_resource(c"DLSSG.MVecs", vectors.as_raw());
+    map.set_resource(c"DLSSG.Depth", depth.as_raw());
+    map.set_u32(c"DLSSG.MvecDilated", u32::from(guides.is_some()));
+}
+
+fn guide_evaluation(
+    slot: &mut guides::Slot,
+    device: &ID3D12Device,
+    list: &ID3D12GraphicsCommandList,
+    inputs: &Inputs,
+    view: &View,
+    before: Option<&View>,
+    picture: Option<&ID3D12Resource>,
+) -> Option<guides::Prepared> {
+    slot.prepare(device, list, &guides::Frame {
+        depth: &inputs.copies.depth,
+        vectors: &inputs.copies.vectors,
+        size: inputs.render,
+        vectors_size: inputs.vectors_size,
+        to_pixels: motion_in_pixels(inputs.vectors_scale, inputs.vectors_size),
+        inverted: inputs.depth_inverted,
+        picture: picture.map(|picture| guides::Picture::whole(picture, INPUT_REST)),
+        view,
+        before,
+    })
 }
 
 /// Direct NGX uses signed pixel scales. Streamline normalizes separately.
@@ -3510,9 +3553,7 @@ fn ngx_motion_params(
     vectors_size: [u32; 2],
     jitter: [f32; 2],
 ) -> [(&'static std::ffi::CStr, f32); 4] {
-    let [mvec_x, mvec_y] = [0, 1].map(|i| {
-        if vectors_scale[i] == 0.0 { vectors_size[i] as f32 } else { vectors_scale[i] }
-    });
+    let [mvec_x, mvec_y] = motion_in_pixels(vectors_scale, vectors_size);
     [
         (c"DLSSG.JitterOffsetX", jitter[0]),
         (c"DLSSG.JitterOffsetY", jitter[1]),
@@ -3552,8 +3593,7 @@ fn evaluate(list: &ID3D12GraphicsCommandList, e: &Evaluation, index: u32) -> u32
     let at = e.camera_pos;
     let _held = crate::dlss::lock();
     map.set_resource(c"DLSSG.Backbuffer", e.input_picture.as_raw());
-    map.set_resource(c"DLSSG.MVecs", inputs.copies.vectors.as_raw());
-    map.set_resource(c"DLSSG.Depth", inputs.copies.depth.as_raw());
+    name_scene(&map, &inputs.copies, e.guides);
     map.set_resource(
         c"DLSSG.HUDLess",
         e.hudless.map_or(std::ptr::null_mut(), |t| t.as_raw() as *mut c_void),
@@ -3602,7 +3642,6 @@ fn evaluate(list: &ID3D12GraphicsCommandList, e: &Evaluation, index: u32) -> u32
     map.set_u32(c"DLSSG.Reset", u32::from(e.reset && index == 1));
     map.set_u32(c"DLSSG.NotRenderingGameFrames", 0);
     map.set_u32(c"DLSSG.OrthoProjection", 0);
-    map.set_u32(c"DLSSG.MvecDilated", 0);
     map.set_u32(c"DLSSG.MvecJittered", u32::from(inputs.vectors_jittered));
     map.set_u32(c"DLSSG.MenuDetectionEnabled", 0);
     // The title's textures may be larger than the part a frame uses.
@@ -4517,6 +4556,7 @@ fn present_frame(
     let mvf_submit_gen = SUBMITTED_GEN.load(Acquire);
     let mvf_present_seq = crate::qa_remote::present_seq().wrapping_add(1);
     let slot_read = p.batches[slot].as_ref().map_or(0, |b| b.read);
+    let mut guided = None;
     let after_shown = slot_read.max(p.warp_read);
     let run_outcome = p.run(host, after_shown, |list| {
         if each != 0 && feature.is_none() {
@@ -4596,7 +4636,18 @@ fn present_frame(
                         let [clip_to_earlier, earlier_to_clip] = fg_reprojection(&view, earlier.as_ref(), reset);
                         let (anchor, camera_pos) = local_camera_anchor(&view, source, previous_source, previous_anchor, reset);
                         next_anchor = anchor;
+                        let bare_picture = if over.is_empty() { hudless } else { Some(&pictures.kept) };
+                        guided = guide_evaluation(
+                            &mut held(&GUIDES),
+                            &host.device,
+                            list,
+                            &inputs,
+                            &view,
+                            earlier.as_ref().filter(|_| !base_reset),
+                            bare_picture,
+                        );
                         let evaluation = Evaluation {
+                            guides: guided.as_ref(),
                             camera_pos,
                             feature: ngx,
                             pictures: &pictures,
@@ -4772,6 +4823,7 @@ fn present_frame(
                 hudless.clone(),
                 shown.texture.clone(),
                 over_textures,
+                guided,
             )),
         );
     }
@@ -5265,6 +5317,7 @@ pub(crate) struct ForStreamline {
     reset: bool,
     depth_inverted: bool,
     vectors_jittered: bool,
+    motion_vectors_dilated: bool,
     /// Held until a later present (the copies the tags name).
     pub keep: Box<dyn std::any::Any + Send>,
 }
@@ -5638,11 +5691,55 @@ fn streamline_frame(
         reset: inputs.reset || gap || earlier.is_none(),
         depth_inverted: inputs.depth_inverted,
         vectors_jittered: inputs.vectors_jittered,
+        motion_vectors_dilated: false,
         keep: Box::new(inputs.copies.clone()),
     })
 }
 
 impl ForStreamline {
+    pub(crate) fn prepare_guides(
+        &mut self,
+        list: &ID3D12GraphicsCommandList,
+        picture: Option<guides::Picture<'_>>,
+        reset_history: bool,
+    ) -> Option<guides::Prepared> {
+        let host = crate::host::host()?;
+        self.guide(&mut held(&GUIDES), &host.device, list, picture, reset_history)
+    }
+
+    fn guide(
+        &mut self,
+        slot: &mut guides::Slot,
+        device: &ID3D12Device,
+        list: &ID3D12GraphicsCommandList,
+        picture: Option<guides::Picture<'_>>,
+        reset_history: bool,
+    ) -> Option<guides::Prepared> {
+        let before = self
+            .earlier
+            .as_ref()
+            .filter(|(_, was)| !self.reset && !reset_history && self.camera.reprojects_from(*was))
+            .map(|(view, _)| view);
+        let prepared = slot.prepare(device, list, &guides::Frame {
+            depth: &self.depth,
+            vectors: &self.vectors,
+            size: self.render,
+            vectors_size: self.vectors_size,
+            to_pixels: motion_in_pixels(self.vectors_scale, self.vectors_size),
+            inverted: self.depth_inverted,
+            picture,
+            view: &self.history.view,
+            before,
+        })?;
+        self.depth = prepared.depth().clone();
+        self.vectors = prepared.vectors().clone();
+        [self.depth_format, self.vectors_format] = prepared.formats();
+        self.motion_vectors_dilated = true;
+        let copies = std::mem::replace(&mut self.keep, Box::new(()));
+        self.keep = Box::new((copies, prepared.clone()));
+        Some(prepared)
+    }
+
     pub(crate) fn constants(&mut self, reset_history: bool) -> crate::slfg::abi::Constants {
         use crate::slfg::abi;
         let view = &self.history.view;
@@ -5679,7 +5776,7 @@ impl ForStreamline {
             motion_vectors_3d: abi::FALSE,
             reset: abi::boolean(reset),
             orthographic_projection: abi::FALSE,
-            motion_vectors_dilated: abi::FALSE,
+            motion_vectors_dilated: abi::boolean(self.motion_vectors_dilated),
             motion_vectors_jittered: abi::boolean(self.vectors_jittered),
             min_relative_linear_depth_object_separation: 40.0,
         }
@@ -6838,6 +6935,7 @@ mod xefg_keep_tests {
             reset: false,
             depth_inverted: true,
             vectors_jittered: false,
+            motion_vectors_dilated: false,
             keep: Box::new(()),
         };
 
