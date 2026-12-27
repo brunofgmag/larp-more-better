@@ -1817,8 +1817,8 @@ float above_the_wall(float level) {
     return max(ABOVE_THE_WALL * level, level + 0.005);
 }
 
-float3 steady_reserve(int2 p, uint2 group, float e, out float3 kept) {
-    kept = reserve_around(p, e);
+float3 steady_reserve(int2 p, uint2 group, float e) {
+    float3 kept = reserve_around(p, e);
     float own = level_of(kept, e);
     uint flags = scene_stencil[p].y;
     float3 normal = shown_surface(p).xyz;
@@ -1872,17 +1872,12 @@ void resolve(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 thr
     // independent of ownership, even at an untraced dispatch origin.
     float held = 0.0;
     float3 reserved = 0.0;
-    float3 dimmed = 0.0;
     [branch] if (traced && level > 0.0 && (options & 8u) != 0u) {
         held = reserve_share(int2(p));
-        [branch] if (held > 0.0) {
-            float3 whole;
-            reserved = steady_reserve(int2(p), group.xy, level, whole);
-            dimmed = held * (whole - reserved);
-        }
+        [branch] if (held > 0.0) reserved = steady_reserve(int2(p), group.xy, level);
     }
     float calm = traced && settled ? over_rough(shown_surface(int2(p)).w) : 0.0;
-    float3 settled_light = settled ? max(unpack_rgb(current[p]) - dimmed, 0.0) : 0.0;
+    float3 settled_light = settled ? lerp(unpack_rgb(current[p]), reserved, held) : 0.0;
     [branch] if (traced && calm < 1.0) {
         float e = exposure[uint2(0,0)];
         bool found = false;
@@ -1914,7 +1909,7 @@ void resolve(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 thr
             if (size.x > 2u) InterlockedAdd(metres[uint2(2, size.y)], 1u);
         }
     }
-    [branch] if (calm >= 1.0 && any(dimmed > 0.0)) current[p] = pack_rgb(settled_light);
+    [branch] if (calm >= 1.0 && held > 0.0) current[p] = pack_rgb(settled_light);
     metres[p] = asuint(traced && (guided || owned) ? ray.metres : 0.0);
     if (all(p == 0u)) {
         metres[uint2(0, size.y)] = asuint(guided ? 1.0 : float(stride));
@@ -5471,16 +5466,23 @@ void test_guard() {
 
     #[test]
     fn a_rough_surface_keeps_the_settled_reflection_and_a_mirror_shows_its_own_ray_on_d3d12() {
-        for share in [0.0, 0.5] {
-            let reserve = Reserve { light: [0.2; 3], share, settled: 0.6, ..Default::default() };
-            assert_eq!(over_the_settled_light(UP, reserve), pack([0.6; 3]), "share {share}");
-        }
+        let near = |a: f32, b: f32| (a - b).abs() < 0.02;
+        let settled = unpack(over_the_settled_light(UP, Reserve { light: [0.2; 3], settled: 0.6, ..Default::default() }))[1];
+        assert!(near(settled, 0.6), "{settled}");
         let mirror = unpack(over_the_settled_light(POLISHED, Reserve { light: [0.2; 3], settled: 0.3, ..Default::default() }))[1];
         assert!((mirror - 0.8).abs() < 0.03, "{mirror}");
     }
 
     #[test]
-    fn a_rim_the_title_settled_loses_what_stands_above_its_wall_on_d3d12() {
+    fn the_settled_reflection_weighs_only_what_the_reserve_light_leaves_it_on_d3d12() {
+        let shown = |share| unpack(over_the_settled_light(UP, Reserve { light: [0.2; 3], share, settled: 0.6, ..Default::default() }))[1];
+        let near = |a: f32, b: f32| (a - b).abs() < 0.02;
+        let [quarter, half, whole] = [0.25, 0.5, 1.0].map(shown);
+        assert!(near(quarter, 0.5) && near(half, 0.4) && near(whole, 0.2), "{quarter} {half} {whole}");
+    }
+
+    #[test]
+    fn a_rim_in_the_reserve_light_is_held_to_its_wall_on_a_settled_surface_too_on_d3d12() {
         let rim = Reserve { light: [0.2; 3], share: 1.0, rim: 5.0, settled: 0.64, ..Default::default() };
         let light = unpack(over_the_settled_light(UP, rim))[1];
         assert!((0.1..0.35).contains(&light), "{light}");
