@@ -748,7 +748,7 @@ fn wet_submit_order(test: &str, pt: bool) {
                 [RootSignature("DescriptorTable(UAV(u0))")]
                 [numthreads(8,8,1)]
                 void write_flags(uint3 p:SV_DispatchThreadID) {
-                    mask[p.xy] = 0x30u;
+                    mask[p.xy] = 0x20u;
                 }
             "#,
                 s!("write_flags"),
