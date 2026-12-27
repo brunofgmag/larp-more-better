@@ -30,6 +30,9 @@ The BUILD.txt file is a text file that is included in Windows archived files tha
 - vodka 0.9.1, commit `8cfadee4` by 0xcreate0 (GPL-3.0): the hook on the title's getter of `visualsettings.dat` values, used here for the fade length of the far trees alone (`apps/larp/src/tree_crossfade.rs`).
 - [Darner](https://git.gtahub.st/TrustNo1/Darner), commit `e36b69f4` by trustno1-coder, on Hustler by CoinTosser (GPL-3.0-or-later), read in LarpSandwich Native (MishuMocha, GPL-3.0-or-later): every long frame says in one line what held it up (`crates/larp-core/src/flight/slow.rs`), with the time the driver's own threads worked (`crates/larp-gpu/src/driver_threads.rs`).
 - vodka, commits `3f8b7d78` (which names @CUWF, #4407) and `3bfdc0f4` by skuzadev (GPL-3.0-or-later): a rainy sky wherever Rain Fix makes it rain, and showers as strong as their weather says (`apps/larp/src/rain.rs`).
+- [#1101](https://github.com/larp-more-better/larp-more-better/pull/1101) by onixofi-sketch: the DualSense feel of the PS5 version, from the engine rumble to the shake levels (`crates/larp-hle/src/modules/gameinput/`, `tools/scarlett-gut/`)
+- [#831](https://github.com/larp-more-better/larp-more-better/pull/831) by MaximiliumM: photo mode saves the photo as a PNG (`crates/larp-gpu/src/hdrshot.rs`, `crates/larp-gpu/src/photo_sdr.rs`)
+- GTAHub pull requests 166, 167 and 172 of Larp by UnknownSafe: the wet guide pass is compiled ahead of its first use, movies keep the colours of the title's own player, and view tables wait for free slots (`crates/larp-gpu/src/rrdecode.rs`, `crates/larp-hle/src/modules/bink_native.rs`, `crates/larp-gpu/src/descriptor/`)
 
 ## Reproducing a release from source
 
