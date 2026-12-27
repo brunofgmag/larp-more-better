@@ -1737,16 +1737,15 @@ bool reconstruct(int2 p, int2 q, Site here, bool guided, bool outer, float e,
 }
 
 static const uint WIDE_TAPS = 64u;
+static const uint WIDE_STEP = 4u;
 static const float WIDE_REACH = 0.02;
 static const float LEAST_REACH = 4.0;
 static const float ABOVE_THE_WALL = 1.05;
 static const float RARE_LIT = 0.2;
 static const float WIDE_LIT = 0.35;
-static const float FEW_TAPS = 6.0;
 
 groupshared float2 wide_seen[WIDE_TAPS];
 groupshared uint wide_kind[WIDE_TAPS];
-groupshared float3 wide_ray[WIDE_TAPS];
 
 int2 wide_place(uint2 group, uint tap) {
     float2 corner = float2(group * 8u);
@@ -1761,40 +1760,38 @@ void read_wide(uint2 group, uint tap, float e) {
     float3 light = reserve[at];
     wide_seen[tap] = float2(level_of(all(isfinite(light)) ? max(light, 0.0) : 0.0, e), inverse_distance(at));
     wide_kind[tap] = scene_stencil[at].y;
-    wide_ray[tap] = eye_ray(at);
 }
 
 float above_the_wall(float level) {
     return max(ABOVE_THE_WALL * level, level + 0.005);
 }
 
-float3 steady_reserve(int2 p, float e) {
+float3 steady_reserve(int2 p, uint2 group, float e) {
     float3 kept = reserve_around(p, e);
     float own = level_of(kept, e);
     uint flags = scene_stencil[p].y;
     float3 normal = shown_surface(p).xyz;
     float here = inverse_distance(p);
     float side = dot(normal, eye_ray(p));
-    float levels[WIDE_TAPS];
+    float levels[WIDE_TAPS / WIDE_STEP];
     uint count = 0u;
-    float mean = 0.0;
-    [loop] for (uint tap = 0u; tap < WIDE_TAPS; ++tap) {
+    [loop] for (uint tap = (uint(p.x) + 2u * uint(p.y)) % WIDE_STEP; tap < WIDE_TAPS; tap += WIDE_STEP) {
         uint kind = wide_kind[tap];
         if (((kind ^ flags) & 0x70u) != 0u || (kind & 7u) == 0u) continue;
         float2 seen = wide_seen[tap];
-        if (abs(seen.y * side - here * dot(normal, wide_ray[tap])) > 0.02 * abs(here * side)) continue;
+        if (abs(seen.y * side - here * dot(normal, eye_ray(wide_place(group, tap)))) > 0.02 * abs(here * side)) continue;
         levels[count++] = seen.x;
-        mean += seen.x;
     }
-    float usual = above_the_wall(mean / max(float(count), 1.0));
+    if (count < 4u) return kept;
+    float mean = 0.0;
+    [loop] for (uint a = 0u; a < count; ++a) mean += levels[a];
+    float usual = above_the_wall(mean / float(count));
     float2 wall = 0.0;
-    [loop] for (uint at = 0u; at < count; ++at) if (levels[at] <= usual) wall += float2(levels[at], 1.0);
+    [loop] for (uint b = 0u; b < count; ++b) if (levels[b] <= usual) wall += float2(levels[b], 1.0);
     float ceiling = above_the_wall(wall.x / max(wall.y, 1.0));
     if (own <= ceiling) return kept;
-    float lit = 0.0;
-    [loop] for (uint of = 0u; of < count; ++of) lit += saturate((levels[of] - ceiling) / max(own - ceiling, 1e-6) * 2.0);
-    float rare = saturate((WIDE_LIT - lit / max(float(count), 1.0)) / (WIDE_LIT - RARE_LIT));
-    float sure = saturate((float(count) - FEW_TAPS) / FEW_TAPS);
+    float rare = saturate((WIDE_LIT - 1.0 + wall.y / float(count)) / (WIDE_LIT - RARE_LIT));
+    float sure = saturate((float(count) - 3.0) / 3.0);
     return untone(tone(kept, e) * lerp(1.0, ceiling / own, rare * sure), e);
 }
 
@@ -1838,7 +1835,7 @@ void resolve(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 thr
         }
         [branch] if (found && (options & 8u) != 0u) {
             float held = reserve_share(int2(p));
-            [branch] if (held > 0.0) ray.rgb = lerp(ray.rgb, steady_reserve(int2(p), glare_scale(e)), held);
+            [branch] if (held > 0.0) ray.rgb = lerp(ray.rgb, steady_reserve(int2(p), group.xy, glare_scale(e)), held);
         }
         [branch] if (found) {
             current[p] = pack_rgb((options & 2u) != 0u ? ray.rgb : knee(ray.rgb, e));
