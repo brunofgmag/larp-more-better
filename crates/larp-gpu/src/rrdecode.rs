@@ -45,7 +45,7 @@ cbuffer Constants : register(b0)
     uint height;
     // bit 0: hit distance snapshot bound; bit 1: depth inverted (1 near); bit 2: depth bound;
     // bits 3..4: hit filter mode (0 = bilateral3, 1 = nearest, 2 = legacy)
-    // bit 5: wet pair; 6: native metres; 7: PT metres; 8: GPU validity marker
+    // bit 5: wet pair; 6: native metres; 7: PT metres; 8: GPU validity marker; 9: water film
     uint flags;
     float near_plane;
     float far_plane;
@@ -138,7 +138,7 @@ float3 environment_brdf(float3 f0, float alpha, float n_dot_v)
 void apply_coat(int2 p, float3 view, inout float3 n, inout float rough, inout float3 specular)
 {
     uint kind = wet_kind(p);
-    if (kind < 2u) return;
+    if (kind < 2u || (kind == 3u && (flags & 512u) == 0u)) return;
     float4 coat = coat_in.Load(int3(p, 0));
     if (!all(isfinite(coat)) || any(coat < 0.0) || any(coat > 1.0)) return;
     float3 top = oct24(float4(0.0, coat.rgb));
@@ -541,6 +541,11 @@ fn build_wet(device: &ID3D12Device, strength: f32) -> Result<Pass, String> {
     let code = crate::host::compile(&wet, s!("larp_rr_decode"), s!("cs_5_1"))
         .map_err(|e| e.to_string())?;
     build_compute(device, &code)
+}
+
+fn water_film() -> bool {
+    static ASKED: OnceLock<bool> = OnceLock::new();
+    *ASKED.get_or_init(|| matches!(std::env::var("LARP_RR_WATER_FILM").as_deref(), Ok("1" | "on")))
 }
 
 fn wet_pass() -> Option<&'static Pass> {
@@ -1078,7 +1083,8 @@ fn record_inner(
         | (u32::from(extras.wet.is_some()) << 5)
         | (u32::from(has_hit && !extras.pt) << 6)
         | (u32::from(extras.pt && has_hit) << 7)
-        | (u32::from(extras.capture.is_some() && !extras.pt) << 8);
+        | (u32::from(extras.capture.is_some() && !extras.pt) << 8)
+        | (u32::from(water_film()) << 9);
     let words = pack_constants(size, flags, planes, hit_size, camera);
     let outs = [
         &outputs.albedo,
@@ -2701,7 +2707,16 @@ mod tests {
     }
 
     #[test]
+    fn varnish_is_told_as_its_own_layer_and_water_as_the_ground_below_it_on_d3d12() {
+        coat_guides(32, [None, Some(0.04), None, None]);
+    }
+
+    #[test]
     fn coat_guide_layers_dry_and_wet_and_rejects_nonfinite_texels_on_d3d12() {
+        coat_guides(32 | 512, [None, Some(0.04), Some(0.02), None]);
+    }
+
+    fn coat_guides(flags: u32, films: [Option<f32>; 4]) {
         use crate::test_images::{filled, read, texture};
 
         fn brdf(f0: f32, rough: f32, nov: f32) -> f32 {
@@ -2765,7 +2780,7 @@ mod tests {
         camera[0][2][2] = -1.0;
         camera[1][0][0] = 1.0;
         camera[1][1][1] = 1.0;
-        let words = pack_constants(size, 32, [0.1, 100.0], size, &camera);
+        let words = pack_constants(size, flags, [0.1, 100.0], size, &camera);
         let cmd = list.list();
         unsafe {
             cmd.SetDescriptorHeaps(&[Some(slot.heap.clone())]);
@@ -2787,7 +2802,7 @@ mod tests {
         let base_normal = oct24(normal_texel);
         let top = oct24([0.0, a, b, c]);
         let base = brdf(specular(0.25), 0.5, base_normal[2]);
-        for (i, film_f0) in [None, Some(0.04f32), Some(0.02), None].into_iter().enumerate() {
+        for (i, film_f0) in films.into_iter().enumerate() {
             let (n, rough, want) = match film_f0 {
                 Some(f0) => {
                     let coat_f = f0 + (1.0 - f0) * (1.0 - top[2]).powi(5);

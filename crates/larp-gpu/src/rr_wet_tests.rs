@@ -183,10 +183,11 @@ fn round_trip(family: i32, view: i32, allowed: bool) {
         })
     };
     for x in [8, 24, 40, 56] {
-        let want = if allowed { 0.2 } else { 1. };
+        let filmed = allowed && x < 32;
+        let want = if filmed { 0.2 } else { 1. };
         let got = rough(x, 8);
         let dry = red(x, 60);
-        if allowed {
+        if filmed {
             assert!(red(x, 3) < dry, "coat albedo {x}");
         } else {
             assert!((red(x, 3) - dry).abs() < 0.002, "dry base specular {x}");
@@ -196,8 +197,8 @@ fn round_trip(family: i32, view: i32, allowed: bool) {
             "family {family} allowed {allowed} x {x} got {got} expected {want}"
         );
     }
-    assert!((rough(0, 63) - if allowed { 0.2 } else { 1. }).abs() < 0.002);
-    assert_eq!(counter.pixels(), if allowed { 64 * 60 + 1 } else { 0 });
+    assert!((rough(0, 63) - 1.).abs() < 0.002);
+    assert_eq!(counter.pixels(), if allowed { 32 * 60 } else { 0 });
 }
 
 #[test]
