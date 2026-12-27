@@ -3584,7 +3584,7 @@ bad_line_without_equals
             );
         }
 
-        assert_eq!(DiagKey::ALL.len(), 26);
+        assert_eq!(DiagKey::ALL.len(), 29);
         for diag in DiagKey::ALL {
             let full = diag.canonical_name();
             let short = full.strip_prefix("diag.").unwrap();
