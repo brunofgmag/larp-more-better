@@ -2077,6 +2077,7 @@ const FRAME_ON_CARD: u32 = 32;
 const SCALES_ON_CARD: u32 = 64;
 const SETTLED: u32 = 128;
 const FIXED_WORDS: usize = 20;
+#[cfg(test)]
 const TURN_WORD: usize = SCALES_WORD - 1;
 const SCALES_WORD: usize = FIXED_WORDS + 1;
 const CURVES_WORD: usize = FIXED_WORDS + 4;
