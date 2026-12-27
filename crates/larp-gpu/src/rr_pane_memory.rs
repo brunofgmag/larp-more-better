@@ -65,7 +65,7 @@ fn memory(device: &ID3D12Device, size: [u32; 2]) -> Result<Arc<Memory>, &'static
     Ok(held.insert(Arc::new(Memory { size, shades, seen: Mutex::new(None) })).clone())
 }
 
-fn reprojection(now: &View, then: &View) -> [f32; WORDS - 4] {
+pub(super) fn reprojection(now: &View, then: &View) -> [f32; WORDS - 4] {
     let scaled = |row: [f64; 4], by: f64| [row[0] * by, row[1] * by, row[2] * by];
     let rays = [
         scaled(now.to_world[0], 1.0 / now.to_clip[0][0]),
@@ -237,16 +237,16 @@ void steady_pane(uint3 id : SV_DispatchThreadID) {
 "#;
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::rrdecode::tests::f16_to_f32;
 
-    const SIZE: [u32; 2] = [5, 5];
+    pub const SIZE: [u32; 2] = [5, 5];
     const PITCH: usize = 256;
     const PLANE: usize = 2048;
     const FACING: u32 = 2047 | (2047 << 12);
 
-    fn looking(at: [f32; 3], yaw: f32) -> View {
+    pub fn looking(at: [f32; 3], yaw: f32) -> View {
         let (s, c) = yaw.sin_cos();
         let matrix = [[c, s, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [s, -c, 0.0, 0.0], [at[0], at[1], at[2], 1.0]];
         let camera = Camera { matrix, near: 0.05, far: 10000.0, fov_degrees: 50.0, aspect: 16.0 / 9.0 };
@@ -275,11 +275,15 @@ mod tests {
         }
     }
 
-    fn remembered(radiance: impl Fn(usize, usize) -> f32, past: f32, traced: bool) -> [f32; 2] {
+    type Fill<'a> = &'a dyn Fn(usize, usize) -> Vec<u32>;
+
+    /// Runs one pass over a few pixels and returns the bytes each output holds at the middle one.
+    pub fn at_the_middle<const OUT: usize>(
+        source: &str, entry: windows::core::PCSTR, reads: &[(DXGI_FORMAT, Fill)], writes: [DXGI_FORMAT; OUT], words: &[u32],
+    ) -> [[u8; 16]; OUT] {
         unsafe {
             let device = crate::host::test_device();
-            let source = std::env::var_os("LARP_TEST_PANE_MEMORY").map(|path| std::fs::read_to_string(path).expect("test pane memory shader"));
-            let pass = compile_live_pass(&device, source.as_deref().unwrap_or(SOURCE), LIVE.1).unwrap();
+            let pass = compile_live_pass(&device, source, entry).unwrap();
             let queue: ID3D12CommandQueue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC::default()).unwrap();
             let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
             let list: ID3D12GraphicsCommandList =
@@ -288,7 +292,7 @@ mod tests {
                 let mut out: Option<ID3D12Resource> = None;
                 let desc = D3D12_RESOURCE_DESC {
                     Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
-                    Width: (8 * PLANE) as u64,
+                    Width: (12 * PLANE) as u64,
                     Height: 1,
                     DepthOrArraySize: 1,
                     MipLevels: 1,
@@ -334,31 +338,18 @@ mod tests {
                 list.ResourceBarrier(&[crate::host::transition(&texture, copied, READ)]);
                 texture
             };
-            let float = DXGI_FORMAT_R32_FLOAT;
-            let grey = DXGI_FORMAT_R32G32B32A32_FLOAT;
-            let hit = if traced { 7f32 } else { 0.0 };
-            let textures = [
-                (filled(0, grey, &|x, y| [radiance(x, y); 4].map(f32::to_bits).to_vec()), grey),
-                (filled(1, float, &|_, _| vec![1f32.to_bits()]), float),
-                (filled(2, glass::LAYER_FORMAT, &|_, _| vec![FACING, 0.01f32.to_bits()]), glass::LAYER_FORMAT),
-                (filled(3, float, &|_, _| vec![hit.to_bits()]), float),
-                (filled(4, grey, &|_, _| [past, past, past, 1.0].map(f32::to_bits).to_vec()), grey),
-                (output_as(&device, SIZE, SHADE).unwrap(), SHADE),
-                (output_as(&device, SIZE, DXGI_FORMAT_R32_UINT).unwrap(), DXGI_FORMAT_R32_UINT),
-                (output_as(&device, SIZE, SHADE).unwrap(), SHADE),
-            ];
+            let mut textures: Vec<_> =
+                reads.iter().enumerate().map(|(plane, (format, word))| (filled(plane, *format, *word), *format)).collect();
+            textures.extend(writes.map(|format| (output_as(&device, SIZE, format).unwrap(), format)));
+            let first = reads.len();
             let mut lease = private_heap(&device, Table::Reset).unwrap();
             let slot = lease.get();
             for (i, (texture, format)) in textures.iter().enumerate() {
-                slot.bind(&device, i, Some(texture), *format, SIZE.map(u64::from), 0, i >= 5, None);
+                slot.bind(&device, i, Some(texture), *format, SIZE.map(u64::from), 0, i >= first, None);
             }
-            let view = looking([10.0, 20.0, 3.0], 0.4);
-            let mut words = [0u32; WORDS];
-            words[..4].copy_from_slice(&[SIZE[0], SIZE[1], REMEMBERED | HAS_HISTORY, depth_bias([view.near, view.far]).to_bits()]);
-            words[4..].copy_from_slice(&reprojection(&view, &view).map(f32::to_bits));
             let uav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
             let source = D3D12_RESOURCE_STATE_COPY_SOURCE;
-            let change = |from, to| textures[5..].iter().map(|(texture, _)| crate::host::transition(texture, from, to)).collect::<Vec<_>>();
+            let change = |from, to| textures[first..].iter().map(|(texture, _)| crate::host::transition(texture, from, to)).collect::<Vec<_>>();
             list.ResourceBarrier(&change(READ, uav));
             list.SetDescriptorHeaps(&[Some(slot.heap.clone())]);
             list.SetComputeRootSignature(&pass.root);
@@ -367,7 +358,7 @@ mod tests {
             list.SetComputeRootDescriptorTable(1, slot.gpu);
             list.Dispatch(1, 1, 1);
             list.ResourceBarrier(&change(uav, source));
-            for (plane, (texture, format)) in [&textures[5], &textures[7]].into_iter().enumerate() {
+            for (plane, (texture, format)) in textures[first..].iter().enumerate() {
                 list.CopyTextureRegion(&buffer_at(&read, plane, *format), 0, 0, 0, &texture_at(texture), None);
             }
             upload.Unmap(0, None);
@@ -383,12 +374,38 @@ mod tests {
             device.GetDeviceRemovedReason().unwrap();
             drop(lease);
             read.Map(0, None, Some(&mut mapped)).unwrap();
-            let got = [(0, 1), (1, 3)].map(|(plane, channel)| {
-                f16_to_f32(mapped.cast::<u8>().add(plane * PLANE + 2 * PITCH).cast::<u16>().add(2 * 4 + channel).read())
+            let got = std::array::from_fn(|plane| {
+                let texel = if writes[plane] == DXGI_FORMAT_R32_UINT { 4 } else { 8 };
+                mapped.cast::<u8>().add(plane * PLANE + 2 * PITCH + 2 * texel).cast::<[u8; 16]>().read_unaligned()
             });
             read.Unmap(0, None);
             got
         }
+    }
+
+    pub fn half(bytes: &[u8; 16], channel: usize) -> f32 {
+        f16_to_f32(u16::from_le_bytes([bytes[2 * channel], bytes[2 * channel + 1]]))
+    }
+
+    fn remembered(radiance: impl Fn(usize, usize) -> f32, past: f32, traced: bool) -> [f32; 2] {
+        let source = std::env::var_os("LARP_TEST_PANE_MEMORY").map(|path| std::fs::read_to_string(path).expect("test pane memory shader"));
+        let float = DXGI_FORMAT_R32_FLOAT;
+        let grey = DXGI_FORMAT_R32G32B32A32_FLOAT;
+        let hit = if traced { 7f32 } else { 0.0 };
+        let view = looking([10.0, 20.0, 3.0], 0.4);
+        let mut words = [0u32; WORDS];
+        words[..4].copy_from_slice(&[SIZE[0], SIZE[1], REMEMBERED | HAS_HISTORY, depth_bias([view.near, view.far]).to_bits()]);
+        words[4..].copy_from_slice(&reprojection(&view, &view).map(f32::to_bits));
+        let reads: [(DXGI_FORMAT, Fill); 5] = [
+            (grey, &|x, y| [radiance(x, y); 4].map(f32::to_bits).to_vec()),
+            (float, &|_, _| vec![1f32.to_bits()]),
+            (glass::LAYER_FORMAT, &|_, _| vec![FACING, 0.01f32.to_bits()]),
+            (float, &|_, _| vec![hit.to_bits()]),
+            (grey, &|_, _| [past, past, past, 1.0].map(f32::to_bits).to_vec()),
+        ];
+        let writes = [SHADE, DXGI_FORMAT_R32_UINT, SHADE];
+        let [light, _, kept] = at_the_middle(source.as_deref().unwrap_or(SOURCE), LIVE.1, &reads, writes, &words);
+        [half(&light, 1), half(&kept, 3)]
     }
 
     #[test]

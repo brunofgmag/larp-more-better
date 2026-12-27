@@ -862,6 +862,36 @@ unsafe fn keep_reserve(ctx: usize, layer: &Layer) -> Option<Arc<rr::KeptReserve>
     }
 }
 
+unsafe fn remember() {
+    unsafe {
+        let Ok((ctx, 0)) = layer_index() else { return };
+        let Ok((layer, _)) = layer_surfaces(0) else { return };
+        let Some([current, _]) = layer.history else { return };
+        if read::<u8>(ctx + 0x1220c) != 1 || resource(current) == 0 {
+            return;
+        }
+        let Ok(stencil) = SceneStencil::get(layer.size) else { return };
+        stencil.read(ctx);
+        let exposure = exposure_srv();
+        let distance = srv(layer.distance).unwrap_or(layer.distance);
+        transition(ctx, distance, 0x103);
+        transition(ctx, exposure, 0x103);
+        transition(ctx, current, 0x105);
+        rr::steady_opaque(
+            open(ctx),
+            rr::OpaqueMemory {
+                size: layer.size,
+                grid: layer.grid,
+                reads: [resource(layer.distance), resource(exposure)],
+                current: resource(current),
+            },
+        );
+        context_call(0x575f0, ctx);
+        stencil.restore(ctx);
+        transition(ctx, current, 0x103);
+    }
+}
+
 fn settle() {
     let Some(Settling { ctx, layer, kept, _ticket }) = SETTLING.take() else {
         return;
@@ -974,8 +1004,12 @@ fn pending_prepass(index: usize) -> Option<Result<Prepass, Outcome>> {
     PREPASS.with(|pending| pending[index].take().map(|pending| pending.result))
 }
 
+fn panes_take_rays() -> bool {
+    larp_gpu::dlss::rr_denoising() || rr::reflection_memory_enabled() && !larp_gpu::dlss::rr_requested()
+}
+
 unsafe extern "system" fn pane_prepass_phase<const INDEX: usize>() {
-    if !larp_gpu::dlss::rr_denoising() && !has_open_ticket() {
+    if !panes_take_rays() && !has_open_ticket() {
         unsafe { call(0x3598ef0) };
         return;
     }
@@ -988,7 +1022,7 @@ unsafe extern "system" fn pane_prepass_phase<const INDEX: usize>() {
 unsafe extern "system" fn pane_prepass(ctx: usize, arguments: usize, flags: u32) {
     let dispatch: unsafe extern "system" fn(usize, usize, u32) =
         unsafe { std::mem::transmute(base() + 0x248ca90) };
-    if !larp_gpu::dlss::rr_denoising() {
+    if !panes_take_rays() {
         unsafe { dispatch(ctx, arguments, flags) };
         return;
     }
@@ -1177,7 +1211,7 @@ fn history_for(index: usize) -> Option<[usize; 2]> {
 }
 
 unsafe extern "system" fn spatial<const INDEX: usize>() {
-    let denoising = larp_gpu::dlss::rr_denoising();
+    let denoising = if INDEX == 0 { larp_gpu::dlss::rr_denoising() } else { panes_take_rays() };
     // The opaque edge also follows pane target recreation during an SR fallback.
     if !denoising && !has_open_ticket() && !DIRTY[INDEX].load(Acquire)
         && !(INDEX == 0 && larp_gpu::dlss::rr_requested())
@@ -1282,6 +1316,9 @@ unsafe extern "system" fn blur() {
     } else {
         unsafe { call(0x4d5d90) };
         settle();
+        if rr::reflection_memory_enabled() && !larp_gpu::dlss::rr_denoising() {
+            unsafe { remember() };
+        }
     }
 }
 

@@ -321,11 +321,11 @@ static LIVE_FIXES: AtomicU32 = AtomicU32::new(0);
 static DOUBLE_FREES: AtomicU32 = AtomicU32::new(0);
 static FULL_RATE: AtomicBool = AtomicBool::new(false);
 
-fn full_rate_asked(raw: Option<&str>, rr_requested: bool) -> Option<bool> {
+fn full_rate_asked(raw: Option<&str>, rr_requested: bool, remembered: bool) -> Option<bool> {
     match raw.unwrap_or_default().trim().to_ascii_lowercase().as_str() {
         "1" | "full" => Some(true),
         "grid" => Some(false),
-        "" | "auto" | "default" => rr_requested.then_some(true),
+        "" | "auto" | "default" => (rr_requested || remembered).then_some(rr_requested),
         "0" | "off" | "false" | "no" | "half" => None,
         other => {
             tracing::warn!("LARP_RR_FULL_RATE={other} is not half, full, grid or auto; keeping half rate");
@@ -382,7 +382,8 @@ fn pane_cut_enabled(pane: usize) -> bool {
 }
 
 fn pane_wants_full_rate(pane: usize) -> bool {
-    pane_cut_enabled(pane) && larp_gpu::dlss::rr_requested()
+    pane_cut_enabled(pane)
+        && (larp_gpu::dlss::rr_requested() || larp_gpu::rrdecode::frontdoor::reflection_memory_enabled())
 }
 
 pub fn panes_full_rate() -> [bool; PANES] {
@@ -1463,9 +1464,17 @@ mod tests {
                 (Some("1"), Some(true)),
                 (Some("full"), Some(true)),
             ] {
-                assert_eq!(full_rate_asked(raw, rr), asked, "{raw:?} {rr}");
+                assert_eq!(full_rate_asked(raw, rr, false), asked, "{raw:?} {rr}");
             }
         }
+    }
+
+    #[test]
+    fn the_reflection_memory_asks_for_the_whole_grid_and_leaves_ray_reconstruction_its_own_rate() {
+        assert_eq!(full_rate_asked(None, false, true), Some(false));
+        assert_eq!(full_rate_asked(None, true, true), Some(true));
+        assert_eq!(full_rate_asked(Some("half"), false, true), None);
+        assert_eq!(full_rate_asked(Some("full"), false, true), Some(true));
     }
 
     #[test]
@@ -2108,7 +2117,8 @@ fn prepare_globals(base: usize) -> u32 {
 }
 
 fn env_full_rate(rr_requested: bool) -> Option<bool> {
-    full_rate_asked(std::env::var("LARP_RR_FULL_RATE").ok().as_deref(), rr_requested)
+    let remembered = larp_gpu::rrdecode::frontdoor::reflection_memory_enabled();
+    full_rate_asked(std::env::var("LARP_RR_FULL_RATE").ok().as_deref(), rr_requested, remembered)
 }
 
 fn boot_full_rate() -> Option<bool> {

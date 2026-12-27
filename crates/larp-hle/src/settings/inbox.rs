@@ -609,6 +609,7 @@ pub(crate) enum DiagKey {
     RrVarnishFilm,
     RrSettledRough,
     RrGlassMemory,
+    ReflectionMemory,
     RrGlassGuides,
     RtaoHalfRes,
     PtBounceFullEstimator,
@@ -622,7 +623,7 @@ pub(crate) enum DiagKey {
 
 impl DiagKey {
     #[cfg(test)]
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 32] = [
         Self::ReloadPtShaders,
         Self::Counters,
         Self::Warp,
@@ -645,6 +646,7 @@ impl DiagKey {
         Self::RrVarnishFilm,
         Self::RrSettledRough,
         Self::RrGlassMemory,
+        Self::ReflectionMemory,
         Self::RrGlassGuides,
         Self::RtaoHalfRes,
         Self::PtBounceFullEstimator,
@@ -680,6 +682,7 @@ impl DiagKey {
             Self::RrVarnishFilm => "diag.rr_varnish_film",
             Self::RrSettledRough => "diag.rr_settled_rough",
             Self::RrGlassMemory => "diag.rr_glass_memory",
+            Self::ReflectionMemory => "diag.reflection_memory",
             Self::RrGlassGuides => "diag.rr_glass_guides",
             Self::RtaoHalfRes => "diag.rtao_half_res",
             Self::PtBounceFullEstimator => "diag.pt_bounce_full_estimator",
@@ -718,6 +721,7 @@ impl DiagKey {
             "rr_varnish_film" => Some(Self::RrVarnishFilm),
             "rr_settled_rough" => Some(Self::RrSettledRough),
             "rr_glass_memory" => Some(Self::RrGlassMemory),
+            "reflection_memory" => Some(Self::ReflectionMemory),
             "rr_glass_guides" => Some(Self::RrGlassGuides),
             "rtao_half_res" => Some(Self::RtaoHalfRes),
             "pt_bounce_full_estimator" => Some(Self::PtBounceFullEstimator),
@@ -1478,6 +1482,7 @@ fn apply_diag(diag: DiagKey, raw: &str, state: Option<&mut State>, expect: &mut 
         DiagKey::RrGlassMemory => apply_live_diag(
             key, raw, rrdecode::frontdoor::set_glass_memory_enabled, rrdecode::frontdoor::glass_memory_enabled,
         ),
+        DiagKey::ReflectionMemory => apply_reflection_memory(key, raw, expect),
         DiagKey::RrGlassGuides => apply_live_diag(
             key, raw, rrdecode::frontdoor::set_glass_guides_enabled, rrdecode::frontdoor::glass_guides_enabled,
         ),
@@ -1588,6 +1593,21 @@ fn apply_live_diag(key: &str, raw: &str, set: fn(bool), runs: fn() -> bool) -> S
 
 const GLASS: usize = 0;
 const WATER: usize = 1;
+
+fn apply_reflection_memory(key: &str, raw: &str, expect: &mut ResetExpectations) -> SettingResult {
+    let memory = rrdecode::frontdoor::set_reflection_memory_enabled;
+    let applied = apply_live_diag(key, raw, memory, rrdecode::frontdoor::reflection_memory_enabled);
+    if applied.status == ApplyStatus::Bad {
+        return applied;
+    }
+    crate::rtultra::follow_pane_rates();
+    let panes = [GLASS, WATER].into_iter().any(crate::rtultra::pane_rate_pending);
+    let opaque = crate::rtultra::follow_reflection_rate(larp_gpu::dlss::rr_requested());
+    expect.any_reset |= panes || opaque;
+    expect.expect_pane_rates |= panes;
+    expect.expect_reflection_rate |= opaque;
+    SettingResult { status: if panes || opaque { ApplyStatus::Reset } else { ApplyStatus::Now }, ..applied }
+}
 
 fn apply_pane_cut(key: &str, raw: &str, pane: usize, set: fn(bool), expect: &mut ResetExpectations) -> SettingResult {
     let applied = apply_live_diag(key, raw, set, || true);
@@ -3598,7 +3618,7 @@ bad_line_without_equals
             );
         }
 
-        assert_eq!(DiagKey::ALL.len(), 31);
+        assert_eq!(DiagKey::ALL.len(), 32);
         for diag in DiagKey::ALL {
             let full = diag.canonical_name();
             let short = full.strip_prefix("diag.").unwrap();

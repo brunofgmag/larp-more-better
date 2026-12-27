@@ -16,6 +16,9 @@ use crate::{
 pub(crate) mod glass;
 #[path = "rr_pane_memory.rs"]
 mod pane_memory;
+#[path = "rr_opaque_memory.rs"]
+mod opaque_memory;
+pub use opaque_memory::OpaqueMemory;
 
 static EXPOSURE_KNEE: OnceLock<AtomicBool> = OnceLock::new();
 
@@ -38,6 +41,20 @@ pub fn set_exposure_knee_enabled(on: bool) {
 
 pub fn glass_guides_enabled() -> bool {
     glass::wanted()
+}
+
+pub fn reflection_memory_enabled() -> bool {
+    opaque_memory::wanted()
+}
+
+pub fn set_reflection_memory_enabled(on: bool) {
+    opaque_memory::want(on);
+}
+
+/// # Safety
+/// As `opaque_memory::steady`.
+pub unsafe fn steady_opaque(command: usize, r: OpaqueMemory) -> bool {
+    unsafe { opaque_memory::steady(command, r) }.is_ok()
 }
 
 pub fn glass_memory_enabled() -> bool {
@@ -2162,12 +2179,14 @@ fn geometry_reads(command: usize, size: [u32; 2]) -> Option<([(Option<Surface>, 
     })
 }
 
-pub(crate) const LIVE_SHADERS: [(&str, windows::core::PCSTR); 5] = [
+pub(crate) const LIVE_SHADERS: [(&str, windows::core::PCSTR); 7] = [
     ("rr_resolve", s!("resolve")),
     ("rr_reset", s!("reset")),
     ("rr_pane_resolve", s!("resolve_pane")),
     ("rr_pane_reset", s!("reset_pane")),
     pane_memory::LIVE,
+    opaque_memory::LIVE[0],
+    opaque_memory::LIVE[1],
 ];
 
 pub(crate) fn compile_live_pass(device: &ID3D12Device, source: &str, entry: windows::core::PCSTR) -> Result<Pass, String> {
