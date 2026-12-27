@@ -607,6 +607,7 @@ pub(crate) enum DiagKey {
     RrExposureKnee,
     RrWaterFilm,
     RrVarnishFilm,
+    RrSettledRough,
     RrGlassGuides,
     RtaoHalfRes,
     PtBounceFullEstimator,
@@ -620,7 +621,7 @@ pub(crate) enum DiagKey {
 
 impl DiagKey {
     #[cfg(test)]
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::ReloadPtShaders,
         Self::Counters,
         Self::Warp,
@@ -641,6 +642,7 @@ impl DiagKey {
         Self::RrExposureKnee,
         Self::RrWaterFilm,
         Self::RrVarnishFilm,
+        Self::RrSettledRough,
         Self::RrGlassGuides,
         Self::RtaoHalfRes,
         Self::PtBounceFullEstimator,
@@ -674,6 +676,7 @@ impl DiagKey {
             Self::RrExposureKnee => "diag.rr_exposure_knee",
             Self::RrWaterFilm => "diag.rr_water_film",
             Self::RrVarnishFilm => "diag.rr_varnish_film",
+            Self::RrSettledRough => "diag.rr_settled_rough",
             Self::RrGlassGuides => "diag.rr_glass_guides",
             Self::RtaoHalfRes => "diag.rtao_half_res",
             Self::PtBounceFullEstimator => "diag.pt_bounce_full_estimator",
@@ -710,6 +713,7 @@ impl DiagKey {
             "rr_exposure_knee" => Some(Self::RrExposureKnee),
             "rr_water_film" => Some(Self::RrWaterFilm),
             "rr_varnish_film" => Some(Self::RrVarnishFilm),
+            "rr_settled_rough" => Some(Self::RrSettledRough),
             "rr_glass_guides" => Some(Self::RrGlassGuides),
             "rtao_half_res" => Some(Self::RtaoHalfRes),
             "pt_bounce_full_estimator" => Some(Self::PtBounceFullEstimator),
@@ -1464,6 +1468,9 @@ fn apply_diag(diag: DiagKey, raw: &str, state: Option<&mut State>, expect: &mut 
         DiagKey::RrVarnishFilm => {
             apply_live_diag(key, raw, rrdecode::set_varnish_film_enabled, rrdecode::varnish_film_enabled)
         }
+        DiagKey::RrSettledRough => apply_live_diag(
+            key, raw, rrdecode::frontdoor::set_settled_rough_enabled, rrdecode::frontdoor::settled_rough_enabled,
+        ),
         DiagKey::RrGlassGuides => apply_live_diag(
             key, raw, rrdecode::frontdoor::set_glass_guides_enabled, rrdecode::frontdoor::glass_guides_enabled,
         ),
@@ -4702,10 +4709,11 @@ bad_line_without_equals
     #[test]
     fn the_guides_of_films_and_glass_change_without_a_reset() {
         in_a_boot_of_its_own(|| {
-            let guides: [(&str, fn() -> bool, bool); 3] = [
+            let guides: [(&str, fn() -> bool, bool); 4] = [
                 ("diag.rr_water_film", rrdecode::water_film_enabled, false),
                 ("diag.rr_varnish_film", rrdecode::varnish_film_enabled, false),
                 ("diag.rr_glass_guides", rrdecode::frontdoor::glass_guides_enabled, true),
+                ("diag.rr_settled_rough", rrdecode::frontdoor::settled_rough_enabled, true),
             ];
             let mut boot = Boot::new("guides");
             for (key, enabled, at_first) in guides {
